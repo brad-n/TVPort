@@ -36489,7 +36489,11 @@ static int om_scan(const uint8_t *p, om_st *o, int depth) {
             case OP_END: return OM_RET;
             case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
             case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (depth >= 8) return OM_ALL; int r = om_scan((const uint8_t *)t, o, depth + 1); if (r != OM_RET) return r; break; }
-            case OP_SET_RT: if (rt_same(&R.rt, (const p_set_rt *)a)) break; return OM_END;   // the same targets again: the pass goes on (rtc_on); others end it
+            case OP_SET_RT: {   // the same targets again, or none (deferred unbind, g_unb): the pass goes on; others end it
+                const p_set_rt *r = a; if (rt_same(&R.rt, r)) break;
+                int empty = !r->depth; for (int k = 0; k < r->n && k < 8; k++) if (r->color[k]) empty = 0;
+                if (empty && rtc_on() && unb_on()) break;
+                return OM_END; }
             case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_DRAW_TEX: case OP_CLEAR_TEX: case OP_DISPATCH: return OM_END;
             case OP_DLSS: return OM_ALL;
             case OP_CLEAR_COLOR: { const p_clear_color *c = a; if (c->index >= 0 && c->index < 8) o->cneed |= 1u << c->index; else o->cneed = 0xff; break; }
