@@ -647,6 +647,11 @@ static void ft_edge_ranges(const uint8_t *mem, uint64_t size, uintptr_t r[2][2],
 }
 static uint64_t ft_hash(uintptr_t lo, uintptr_t hi) {
     const uint8_t *p = (const uint8_t *)lo; size_t n = hi - lo, i = 0; uint64_t h = 0x9e3779b97f4a7c15ull ^ n, w;
+    if (n >= 64) {   // four lanes, each step independent of the other three: the poll hashes up to FT_HOT_POLL_BYTES a submission, and one chain of multiplies waited on itself
+        uint64_t l[4] = {h, h + 0x87c37b91114253d5ull, h ^ 0x4cf5ad432745937full, h - 0x87c37b91114253d5ull}, v[4];
+        for (; i + 32 <= n; i += 32) { memcpy(v, p + i, 32); for (int k = 0; k < 4; k++) { l[k] ^= v[k] * 0x87c37b91114253d5ull; l[k] = ((l[k] << 31) | (l[k] >> 33)) * 0x4cf5ad432745937full; } }
+        for (int k = 0; k < 4; k++) { h ^= l[k] ^ (l[k] >> 29); h = ((h << 31) | (h >> 33)) * 0x4cf5ad432745937full; }
+    }
     for (; i + 8 <= n; i += 8) { memcpy(&w, p + i, 8); h ^= w * 0x87c37b91114253d5ull; h = ((h << 31) | (h >> 33)) * 0x4cf5ad432745937full; }
     for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
     return h ^ (h >> 29);

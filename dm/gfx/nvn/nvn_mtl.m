@@ -745,7 +745,7 @@ static void rh_wait(id<MTLHeap> heap) {
 - (void)dealloc { rh_wait(heap); }
 @end
 static _Atomic int g_ad_ext_dirty;   // set when a recycled heap is reused or paired with a second texture; consumed by ad_sync_ext on the replay thread
-typedef struct { uint64_t serial, wh; } fam_pool_ser;
+typedef struct { uint64_t serial, wh; uint8_t noted; } fam_pool_ser;   // noted: a size switch named it and no pool table has looked at it since (fam_set_valid)
 typedef struct { void *owner_id; const void *pool; int64_t off; uint32_t format; } comp_fam_ent;
 static os_unfair_lock g_comp_fam_lk = OS_UNFAIR_LOCK_INIT;
 static comp_fam_ent *g_comp_fams; static uint32_t g_comp_fams_n, g_comp_fams_cap;
@@ -886,7 +886,7 @@ static int treg_serial_held(uint64_t serial);
 static void fam_track_pool_serial(__unsafe_unretained NvImageHeap *o, uint64_t serial, uint64_t wh) {
     if (!o || !serial) return;
     os_unfair_lock_lock(&o->pool_lk);
-    for (uint32_t i = 0; i < o->npool_sers; i++) if (o->pool_sers[i].serial == serial) { o->pool_sers[i].wh = wh; os_unfair_lock_unlock(&o->pool_lk); return; }
+    for (uint32_t i = 0; i < o->npool_sers; i++) if (o->pool_sers[i].serial == serial) { o->pool_sers[i].wh = wh; o->pool_sers[i].noted = 0; os_unfair_lock_unlock(&o->pool_lk); return; }
     uint32_t n = 0;
     for (uint32_t i = 0; i < o->npool_sers; i++) if (treg_serial_held(o->pool_sers[i].serial)) o->pool_sers[n++] = o->pool_sers[i];
     o->npool_sers = n;
@@ -894,9 +894,12 @@ static void fam_track_pool_serial(__unsafe_unretained NvImageHeap *o, uint64_t s
         o->cappool_sers = o->cappool_sers ? o->cappool_sers * 2 : 8;
         o->pool_sers = realloc_or_die(o->pool_sers, o->cappool_sers * sizeof *o->pool_sers, "resolution family pool serials");
     }
-    o->pool_sers[o->npool_sers++] = (fam_pool_ser){serial, wh};
+    o->pool_sers[o->npool_sers++] = (fam_pool_ser){serial, wh, 0};
     os_unfair_lock_unlock(&o->pool_lk);
 }
+// A serial already noted and not looked at since is not noted again: every table that holds an answer for it still has that note ahead of it, and takes the size valid then (the tables'
+// look comes through fam_track_pool_serial before it reads valid_wh). Ocarina of Time switches sizes many times a frame, and the IDs of its finalized targets stay registered: 1,280 of the
+// 1,390 notes a frame named those, and each table took all of them again
 static void fam_set_valid(NvImageHeap *o, uint64_t wh) {
     if (!o || !o->compressed) return;
     uint64_t prev = atomic_load_explicit(&o->valid_wh, memory_order_acquire);
@@ -905,7 +908,7 @@ static void fam_set_valid(NvImageHeap *o, uint64_t wh) {
     args_dirty_all();
     os_unfair_lock_lock(&o->pool_lk);
     if (!o->npool_sers) { os_unfair_lock_unlock(&o->pool_lk); return; }
-    uint64_t stack_s[32], *sers = stack_s; uint32_t ns = 0, cap = 32;
+    uint64_t stack_s[32], *sers = stack_s; uint32_t ns = 0, cap = 32; int skipped = 0;
     os_unfair_lock_lock(&g_treg_ser_lk);
     uint32_t keep = 0;
     for (uint32_t i = 0; i < o->npool_sers; i++) {
@@ -914,6 +917,7 @@ static void fam_set_valid(NvImageHeap *o, uint64_t wh) {
         o->pool_sers[keep++] = o->pool_sers[i];
         uint64_t ewh = o->pool_sers[i].wh;
         if (ewh != prev && ewh != wh) continue;
+        if (o->pool_sers[i].noted) { skipped = 1; continue; }
         if (ns == cap) {
             cap *= 2;
             uint64_t *nb = sers == stack_s ? malloc(cap * sizeof *nb) : realloc(sers, cap * sizeof *nb);
@@ -921,12 +925,13 @@ static void fam_set_valid(NvImageHeap *o, uint64_t wh) {
             if (sers == stack_s) memcpy(nb, stack_s, ns * sizeof *nb);
             sers = nb;
         }
-        sers[ns++] = ser;
+        sers[ns++] = ser; o->pool_sers[keep - 1].noted = 1;
     }
     o->npool_sers = keep;
     os_unfair_lock_unlock(&g_treg_ser_lk);
     os_unfair_lock_unlock(&o->pool_lk);
     for (uint32_t i = 0; i < ns; i++) own_note(sers[i]);
+    if (!ns && skipped) own_note(0);   // the generation still moves: the handle tables (htab_gpu) go by it alone
     if (sers != stack_s) free(sers);
 }
 static inline void fam_mark_valid(id<MTLTexture> t) {
@@ -16575,7 +16580,7 @@ void mtl_prog_snapshot(prog_t *copy,const prog_t *source) {
 // ---------- Descriptor pool: texture ID / sampler ID → object ----------
 // At registration the whole texture object is snapshotted (NVN semantics: the descriptor has been written into the pool); view: the MTLTexture for that ID (a view or the base texture, held via CFBridgingRetain) and the serial-table / guest-write generations at the time it was obtained.
 // Hot fields read/written by tex_fast, tex_fast_rid_meta, treg_fam_valid, and tu_pass come first so they sit contiguously within a single 128-byte cache line.
-typedef struct { int ok, view_pkg; void *view, *view_fam; const void *view_span; uint64_t view_rid, view_fam_wh, view_ser, view_dirty, view_rgen; uint32_t view_pf, used; uint8_t view_tt, view_nl;
+typedef struct { int ok, view_pkg; void *view, *view_fam; uintptr_t view_haz; const void *view_span; uint64_t view_rid, view_fam_wh, view_ser, view_dirty, view_rgen; uint32_t view_pf, used; uint8_t view_tt, view_nl;
                  tex_t t; view_t v; int has_v; void *view_tbuf_root; uint64_t view_id, view_stamp;   // view_pkg: CPU-written (packaged); only those depend on guest writes (view_rgen for single-range view_span, else view_dirty); view_pf / view_tt / view_nl / view_fam / view_fam_wh: immutable pixelFormat / textureType / mipmapLevelCount / compressed NvImageHeap owner (retained via view) and effective geometry of view; view_tbuf_root: root MTLTexture counted in own_treg_hold for NVN_TEXTURE_TARGET_BUFFER
                  void *palt[5], *palt_of[5]; uint64_t palt_rid[5];   // Four layered views (pool_lk) and the sampled buffer's float view. Pool snapshots can keep all of them at once.
                  void *alt, *alt_of; uint64_t alt_rid; uint8_t alt_type;   // alt: compatible view used when the shader's declared type differs from view (tex_fit), alt_of = the view it was built from
@@ -18150,6 +18155,7 @@ static void *tex_by_id_ref(int tid) {
         own_treg_hold(rp->view_tbuf_root, 1);
     }
     { uint64_t fwh = 0; NvImageHeap *fo = fam_owner(v, &fwh); rp->view_fam = (fo && fo->compressed) ? (__bridge void *)fo : NULL; rp->view_fam_wh = rp->view_fam ? fwh : 0; }
+    rp->view_haz = v ? q2_haz_root(v) : 0;
     rp->view_ser = sg; rp->view_dirty = dg; treg_pkg_stamp(rp, base); treg_pkg_rgen_latch(rp, sp0, rg0);
     if (!g_pool_walk) rp->evicted = 0;
     if (rp->stand) { treg_drop_stand(rp); g_stand_done++; }   // the tables take the ID again (own_note), or are updated by pool_seen_scan
@@ -18479,6 +18485,13 @@ static inline __attribute__((always_inline)) int treg_fam_pool_ok(int tid, __uns
     if (!fo || !fo->compressed) return 1;
     fam_track_pool_serial(fo, serial, fwh);
     return atomic_load_explicit(&fo->valid_wh, memory_order_acquire) == fwh;
+}
+// q2_haz_note_read of the texture ID tid resolved to: its hazard key is kept beside the ID's view, as finding it asks Metal for the texture's parents and heap (0.6 ms a frame of Ocarina of
+// Time's 2,000 draws on an M2 Pro). Another view of the ID (a type or class view) is asked for as before. Caller holds g_rmu
+static inline void q2_haz_note_read_id(int tid, __unsafe_unretained id<MTLTexture> t) {
+    if (!__builtin_expect(q2_active_sub() && t != nil, 0)) return;
+    if (tid >= 0 && tid < g_ntreg && g_treg[tid].view == (__bridge void *)t && g_treg[tid].view_haz) q2_haz_note_read_key(g_treg[tid].view_haz);
+    else q2_haz_note_read(t);
 }
 // ---------- rr_retire: render targets dead by overwrite (see wm_rect and DM_NVN_RT_RETIRE above) ----------
 // When a submission begins, every RR_EVERY: the sharing table's GPU-only targets that no use reached for RR_IDLE submissions and RR_MS, and whose storage the write map shows
@@ -24720,7 +24733,8 @@ static void *pso_get_(__unsafe_unretained NvProg *pr, int pm_override, uint32_t 
     pso_gen_put(&g_pso, &g_pso_evict, &g_pso_warm, &k, ps, archived && !g_pso_lmap);
     // Metal may serialize requests internally. Submit the pipeline needed now before speculative work, and preserve record-on-use above.
     static int predict = -1; if (predict < 0) { const char *e = getenv("DM_NVN_PREDICT"); predict = !(e && !strcmp(e, "0")); if (!predict) MLOG("DM_NVN_PREDICT=0: no parallel precompile prediction"); }
-    if (predict && pso_predict_due(1)) {
+    // A pipeline the archive gave without a compile says nothing of a compile later in the submission, and the walk costs more than it did: the first draw that does compile starts it
+    if (predict && !(fast && archived) && pso_predict_due(1)) {
         uint64_t scan_t0 = bp_now(); pso_predict_rest();
         g_bp_pso_ns += bp_now() - scan_t0;   // Keep lookahead work in the pipeline-miss timing, as before
     }
@@ -27233,6 +27247,9 @@ static int stand_make_(int id_) {
     r->stand_no = STAND_NO;   // looked at: not again while this registration stands
     if (!t->mem || t->d.samples > 1 || t->d.width > 16384 || t->d.height > 16384 || fmt_depth(t->d.format) || rb_packed_shift(t->d.format) || rgb3_comp_bytes(t->d.format)
         || (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return 0;
+    // A render target's picture is only ever in its GPU texture: its storage holds none of it, so a stand-in cut from there shows old bytes. Its IDs hold the dummy, as they do before a pass
+    // writes it (pool_entry). Ocarina of Time registers about 42 transient targets a frame and finalizes each about 18 frames later: evicted then, every one got a stand-in, 0.65 ms a frame on an M2 Pro
+    if ((t->d.flags & NVN_TEXTURE_FLAGS_COMPRESSIBLE) && !tex_from_storage(t)) return 0;
     int sp = t->pool && nvn_sparse_pool(t->pool);   // a sparse pool's: read through its page table (stand_fill)
     if ((t->d.flags & NVN_TEXTURE_FLAGS_SPARSE) && !sp) return 0;
     unsigned s0, ns; MTLTextureType tt; stand_shape sh;
@@ -30381,7 +30398,7 @@ static uint64_t htab_gpu(int stage, const nvn_rbind *b, __unsafe_unretained id<M
                     g_treg[tid].used = g_tu_now;
                     if (haz_new_sub && g_treg[tid].ok && !g_treg[tid].gone) {
                         void *tv = NULL; tex_fast_rid_meta(tid, &tv, NULL, NULL);
-                        if (tv) q2_haz_note_read((__bridge id<MTLTexture>)tv);
+                        if (tv) q2_haz_note_read_id(tid, (__bridge id<MTLTexture>)tv);
                     }
                 }
             }
@@ -30417,7 +30434,7 @@ static uint64_t htab_gpu(int stage, const nvn_rbind *b, __unsafe_unretained id<M
                 if (t && !treg_fam_valid(tid, t)) { t = nil; tr = 0; }
                 if (t && vtt != b->dtt) { uint64_t r2 = 0; t = tex_fit_view(tid, t, (MTLTextureType)b->dtt, &r2); tr = t ? r2 : 0; }   // a handle the shader does not pick here may be another kind
                 if (t && is_tbuf) lead[k] = tbuf_lead(tid, t);
-                if (t) { if (__builtin_expect(q2_active_sub(), 0)) q2_haz_note_read(t); if (__builtin_expect(g_res_check_on, 0)) res_check(t, "htab_gpu", tid); r = tr; p->ser[k] = g_treg[tid].t.serial;
+                if (t) { if (__builtin_expect(q2_active_sub(), 0)) q2_haz_note_read_id(tid, t); if (__builtin_expect(g_res_check_on, 0)) res_check(t, "htab_gpu", tid); r = tr; p->ser[k] = g_treg[tid].t.serial;
                     if (g_treg[tid].retired) { if (g_treg[tid].transient_sub == g_sub_serial) has_sub_trans = 1; else has_ret_trans = 1; } } } }
         e[k] = r ? r : dummy; }
     e[n] = dummy;
@@ -30601,6 +30618,17 @@ static inline __attribute__((always_inline)) int cb_gpu_addr(int st, int reg, ui
 enum { UBS_N = 4096, UBS_MAX = UBQ_MAX };
 static uint64_t g_ubs_gen;
 static struct { uint64_t addr, len, copy_len, sub, epoch, ubs_gen, gpu; __unsafe_unretained id<MTLBuffer> buf; } g_ubs[UBS_N];
+// mtl_pool_span for ub_snap (replay thread), kept while no pool comes or goes (g_pool_gen): it takes g_mu, which the game's threads hold too, and this asked it for most uniform slots of every draw
+static int ubs_pool_span(uint64_t addr, uint64_t *lo, uint64_t *hi) {
+    static struct { uint64_t gen, lo, hi; } m[8];
+    uint64_t gen = atomic_load_explicit(&g_pool_gen, memory_order_acquire);
+    unsigned k = (unsigned)(addr >> 24) & 7;
+    if (m[k].gen != gen || addr < m[k].lo || addr >= m[k].hi) {
+        uint64_t l, h; if (!mtl_pool_span(addr, &l, &h)) return 0;
+        m[k].gen = gen; m[k].lo = l; m[k].hi = h;
+    }
+    *lo = m[k].lo; *hi = m[k].hi; return 1;
+}
 static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, uint64_t u_size, uint64_t direct, __unsafe_unretained id<MTLBuffer> *use) {
     uint64_t need = len < u_size ? len : ub_bound(u_size);
     if (!len || need > UBS_MAX || g_sbw_over) {
@@ -30620,7 +30648,7 @@ static __attribute__((noinline)) uint64_t ub_snap(uint64_t addr, uint64_t len, u
     uint64_t copy_len = need;
     if (need > u_size) {
         uint64_t plo, phi;
-        if (mtl_pool_span(addr, &plo, &phi) && addr < phi) copy_len = MIN(need, phi - addr);
+        if (ubs_pool_span(addr, &plo, &phi) && addr < phi) copy_len = MIN(need, phi - addr);
         else copy_len = u_size;
     }
     if (pend_hits(addr, copy_len) || sbw_hits(addr, addr + copy_len) || gw_live_in(g_gwx, GW_BITS, addr, addr + copy_len) || hw_live(addr, addr + copy_len) || nvn_sparse_alias(addr, addr + copy_len) || !nvn_host_readable(addr, copy_len)) {
@@ -31255,7 +31283,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
                 if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt % DMY_NT][b->dpf & 3]; } else real |= 1ull << k;
                 if (bl && tid >= 0) PD("B %llu st%d texu [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
                 if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) t = tbuf_shadow(tid, t, &trid);   // see tbuf_shadow
-                if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read(t);
+                if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read_id(tid, t);
                 slots[aid + k] = trid;
                 USE(t, MTLResourceUsageRead);
             }
@@ -31312,7 +31340,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
             if (rsc) rs_bound(rsc, b, t, tid, nvn_stage);
             if (!t) { t = dummy_tex(b->dtt, b->dpf); trid = g_dummy_tex_rid[b->dtt % DMY_NT][b->dpf & 3]; }
             else if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) t = tbuf_shadow(tid, t, &trid);   // see tbuf_shadow
-            if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read(t);
+            if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read_id(tid, t);
             slots[aid] = trid;
             USE(t, MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ) {   // Storage image: NVN image slot r (BindImages) ↔ D3D u_r, or its handle in a uniform buffer (IMGU) or NVN2 push constants (IMGQ)
@@ -31363,7 +31391,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
                                            tt->d.target == NVN_TEXTURE_TARGET_BUFFER || (tt->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) ? "linear" : "block-linear", (unsigned long long)tt->L.size); }
             if (passdump()) PD("W %llu st%d reg%d tid=%d %s ser=%llu fmt=%lu %lux%lu view_sl=%lu array=%lu target=%lu shader wants target %u", g_stat_pass, nvn_stage, reg, tid, real ? "real" : "dummy", real && tid >= 0 && tid < g_ntreg ? g_treg[tid].t.serial : 0ull,
                                   (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)(t.parentTexture ? t.parentRelativeSlice : 0), (unsigned long)t.arrayLength, (unsigned long)t.textureType, (unsigned)b->dtt);
-            if (__builtin_expect(q2_active_sub(), 0) && real) { q2_haz_note_read(t); if (b->rw || b->atom) q2_haz_note_write(t); }
+            if (__builtin_expect(q2_active_sub(), 0) && real) { q2_haz_note_read_id(tid, t); if (b->rw || b->atom) q2_haz_note_write(t); }
             slots[aid] = trid;
             USE(t, snap >= 0 ? MTLResourceUsageRead : MTLResourceUsageRead | MTLResourceUsageWrite);
         } else if (b->kind == NVN_RB_TBUF || b->kind == NVN_RB_TBUFU) {   // Typed buffer: the buffer texture (target BUFFER) in texture slot r, or its handle in a uniform buffer (TBUFU)
@@ -31377,7 +31405,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
             if (!t) { t = dummy_tbuf(b->dpf); trid = g_dummy_tbuf_rid[b->dpf & 3]; }
             else if (b->tbx) { if (tbias) tbias[b->tbx - 1] = tbuf_lead(tid, t); }   // read in place, the shader moving its coordinates by the elements before it (tbuf_lead)
             else t = tbuf_shadow(tid, t, &trid);   // see tbuf_shadow
-            if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read(t);
+            if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read_id(tid, t);
             slots[aid] = trid;
             USE(t, MTLResourceUsageRead);
         } else if (b->kind == NVN_RB_TEXD) {   // dynamic c2 slot array (DMSH_KIND_TEX_C2D): element k = the texture in slot k (combined, else separate), since c2 holds slot indices for this shader (see DRV2 below)
@@ -31398,7 +31426,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
                 }
                 if (bl && tid >= 0) PD("B %llu st%d texd [%d] tid=%d %s", g_stat_pass, nvn_stage, k, tid, tv ? "real" : "dummy");
                 if (tv && trid && trid != g_dummy_tbuf_rid[b->dpf & 3] && trid != g_dummy_tex_rid[b->dtt % DMY_NT][b->dpf & 3]) real |= 1ull << k;
-                if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read(t);
+                if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read_id(tid, t);
                 slots[aid + k] = trid;
                 USE(t, MTLResourceUsageRead);
             }
@@ -31470,7 +31498,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
                     if (b->tbx) { if (tbias) tbias[b->tbx - 1 + k] = tbuf_lead(tid, t); }   // in place, element k's entry (tbuf_lead; 0 for a dummy)
                     else t = tbuf_shadow(tid, t, &trid);   // see tbuf_shadow
                 }
-                if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read(t);
+                if (__builtin_expect(q2_active_sub(), 0) && tv) q2_haz_note_read_id(tid, t);
                 slots[aid + k] = trid;
                 USE(t, MTLResourceUsageRead);
             }
