@@ -36470,7 +36470,14 @@ static uint32_t om_draw_writes(NvShader *const sh[5], uint32_t chmask, int known
     uint32_t w = 0; for (int k = 0; k < 8; k++) if ((chmask >> (4 * k)) & 0xf) w |= 1u << k;
     return w;
 }
-static uint32_t om_prog_writes(NvProg *pr, uint32_t chmask) { NvShader *sh[5] = {0}; if (pr) for (int st = 0; st < 5; st++) sh[st] = pr->sh[st]; return om_draw_writes(sh, chmask, pr != nil); }
+// The draw about to be encoded: one that reads from the tile may send a colour output to another attachment (lmap: attachment i takes output lmap[i]), which the pass must hold as well
+static uint32_t om_prog_writes(NvProg *pr, uint32_t chmask) {
+    NvShader *sh[5] = {0}; if (pr) for (int st = 0; st < 5; st++) sh[st] = pr->sh[st];
+    uint32_t w = om_draw_writes(sh, chmask, pr != nil), m = w;
+    const uint8_t *lm = g_pso_lmap ? g_pso_lmap : g_fb_tseq == g_draw_seq && g_fb_tfn ? g_fb_tlmap : NULL;
+    if (lm) for (int i = 0; i < 8; i++) if (lm[i] < 8 && (w >> lm[i] & 1)) m |= 1u << i;
+    return m;
+}
 static uint32_t om_slot_reads(NvProg *pr) {   // the colour attachments the draw's fragment shader samples through a texture or image slot (fb_prepare's candidates)
     NvShader *fs = pr ? pr->sh[1] : nil; uint32_t m = 0; if (!fs) return 0;
     for (int i = 0; i < fs->rf.nb; i++) { const nvn_rbind *b = &fs->rf.b[i];
