@@ -93,6 +93,11 @@ static void offset_case(unsigned offset) {
     if (!(offset%alignment)) CHECK((g_tbs_copies + g_tb2_copy)==copies,"aligned public BUFFER path performs no snapshot copies");
     P(nvnTextureFinalize)(&texture);
 }
+// The reflection of one shader in another: each keeps its own binding tables (nvn_refl.b is a pointer the NvShader owns)
+static void rf_copy(NvShader *to, const NvShader *from) {
+    nvn_rbind *b = to->rf.b; __typeof__(to->rf.uv_aff) u = to->rf.uv_aff; __typeof__(to->rf.fc_scale) f = to->rf.fc_scale;
+    to->rf = from->rf; to->rf.b = b; to->rf.uv_aff = u; to->rf.fc_scale = f; memcpy(b, from->rf.b, (size_t)from->rf.nb * sizeof *b);
+}
 static void row_case(id<MTLLibrary> library) {
     NvProg *compiled = (NvProg *)serial_get(((prog_t *)&program)->serial);
     NvShader *saved = compiled->sh[5], *shader = [NvShader new]; shader->stage = 5;
@@ -100,7 +105,7 @@ static void row_case(id<MTLLibrary> library) {
     shader->fn = [library newFunctionWithName:@"sample_rows"];
     require(shader->fn != nil, "row shader exists");
     shader->ae = [shader->fn newArgumentEncoderWithBufferIndex:0]; shader->arg_len = shader->ae.encodedLength;
-    shader->rf = saved->rf; shader->rf.b[0].kind = NVN_RB_TEX; shader->rf.b[0].dtt = MTLTextureType2D; shader->rf.b[0].f1d = 1;
+    rf_copy(shader, saved); shader->rf.b[0].kind = NVN_RB_TEX; shader->rf.b[0].dtt = MTLTextureType2D; shader->rf.b[0].f1d = 1;
     strcpy(shader->key, "feed00000000caff"); compiled->sh[5] = shader;
     uint64_t copies = g_tb2_copy;
     offset_case(4);
@@ -109,7 +114,7 @@ static void row_case(id<MTLLibrary> library) {
     edge->fn = [library newFunctionWithName:@"sample_rows_edge"];
     require(edge->fn != nil, "row-boundary shader exists");
     edge->ae = [edge->fn newArgumentEncoderWithBufferIndex:0]; edge->arg_len = edge->ae.encodedLength;
-    edge->rf = shader->rf; strcpy(edge->key, "feed00000000caf0"); compiled->sh[5] = edge;
+    rf_copy(edge, shader); strcpy(edge->key, "feed00000000caf0"); compiled->sh[5] = edge;
     NVNtexture texture; texture_init_n(&texture, &pool, 0x80004, 16384 + COUNT);
     P(nvnCommandBufferBeginRecording)(&command);
     for (int v = 0; v < 2; v++) {
