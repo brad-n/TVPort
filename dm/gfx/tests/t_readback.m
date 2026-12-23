@@ -415,11 +415,13 @@ static void copy_stream(void) { @autoreleasepool {
         bad = 0; for (uint64_t i = lo[0][0]; i < hi[0][0]; i++) bad += m[OFF + i] != 0x5A;
         EXPECT("the store is in the storage, the shared page's part too", 0, bad);
         uint64_t r3 = g_pkg_reuploads, k3 = g_pkg_edge_skips; id<MTLTexture> before = tex_mtl(t);
+        mtl_sub_begin();   // the game looks the texture up in a later submission: the store's queued writes are dropped there (pend_reset), and pkg_edges_clean never compares while one is queued
         m[OFF - 16] = 0xAB;   // the other data in the shared page
         EXPECT("a CPU write beside it after the store: no re-upload", 1, tex_mtl(t) == before && g_pkg_reuploads == r3);
         EXPECT("... judged by the edge bytes as stored", 1, (int)(g_pkg_edge_skips - k3));
         m[OFF + 8] ^= 0xff;   // its own byte in the shared page
         tex_mtl(t); EXPECT("a CPU write into its bytes in the shared page: uploaded again", 1, (int)(g_pkg_reuploads - r3));
+        mtl_wait(mtl_sub_commit(), 5000000000ull);
     }
     h_nvnTextureFinalize(&arr); nvn_dirty_remove_range(mem); mtl_pool_del(mem); free(mem);
 } }
