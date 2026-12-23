@@ -327,7 +327,9 @@ int main(void) { @autoreleasepool {
     mtl_init();
     enum { W = 4096, LEVELS = 13, TILE = 0x10000, TW = 128 };
     size_t plen = 64u << 20;
-    uint8_t *phys = mmap(NULL, plen, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (phys == MAP_FAILED) abort();
+    // Aligned to a 64 KiB tile: the dirty index keys host addresses by 64 KiB block, and the checks here count on neighbouring tiles not sharing one
+    uint8_t *phys = mmap(NULL, plen + 0x10000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (phys == MAP_FAILED) abort();
+    phys = (uint8_t *)(((uintptr_t)phys + 0xffff) & ~(uintptr_t)0xffff);
     pool_builder_t pb = {.mem = phys, .size = plen, .flags = 0x24};
     CHECK("physical pool", h_nvnMemoryPoolInitialize((NVNmemoryPool *)&g_phys, (const NVNmemoryPoolBuilder *)&pb));
     pb = (pool_builder_t){.size = DM_GAME_APP_POOL + (8ull << 30), .flags = NVN_MEMORY_POOL_FLAGS_VIRTUAL};
