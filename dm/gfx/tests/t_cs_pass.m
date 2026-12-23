@@ -165,7 +165,7 @@ static void aliases(void) {
     chain c={0}; rt(&c,&t);
     bind(&c,&cw,32); p_bind_buf w={.stage=5,.index=0,.addr=x,.size=4}; emit(&c,OP_BIND_SSBO,&w,sizeof w); p_dispatch d={.x=1,.y=1,.z=1}; emit(&c,OP_DISPATCH,&d,sizeof d);
     bind(&c,&pg,3); scissor(&c,0,8); triangle(&c);
-    uint32_t bits=NVN_BARRIER_ORDER_PRIMITIVES_BIT|NVN_BARRIER_INVALIDATE_SHADER_BIT; emit(&c,OP_BARRIER,&bits,sizeof bits);   // the game's order between the draw and the read (it also keeps the read after the pass)
+    uint32_t bits=NVN_BARRIER_ORDER_PRIMITIVES_BIT|NVN_BARRIER_INVALIDATE_SHADER_BIT|NVN_BARRIER_INVALIDATE_TEXTURE_BIT; emit(&c,OP_BARRIER,&bits,sizeof bits);   // the game's order between the draw and the read; the texture invalidate keeps the dispatch hoist (CSH_BAR) from moving the read ahead of the pass
     bind(&c,&cc,32); p_bind_buf r0={.stage=5,.index=0,.addr=y,.size=BIG_S+4}, r1={.stage=5,.index=1,.addr=(uint64_t)mem,.size=4};
     emit(&c,OP_BIND_SSBO,&r0,sizeof r0); emit(&c,OP_BIND_SSBO,&r1,sizeof r1); emit(&c,OP_DISPATCH,&d,sizeof d);
     bind(&c,&pg,3); triangle(&c); bind(&c,&pg,3); rt(&c,&t); triangle(&c);
