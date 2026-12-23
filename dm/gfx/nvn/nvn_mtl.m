@@ -24732,7 +24732,8 @@ static void *pso_get_(__unsafe_unretained NvProg *pr, int pm_override, uint32_t 
     pso_gen_put(&g_pso, &g_pso_evict, &g_pso_warm, &k, ps, archived && !g_pso_lmap);
     // Metal may serialize requests internally. Submit the pipeline needed now before speculative work, and preserve record-on-use above.
     static int predict = -1; if (predict < 0) { const char *e = getenv("DM_NVN_PREDICT"); predict = !(e && !strcmp(e, "0")); if (!predict) MLOG("DM_NVN_PREDICT=0: no parallel precompile prediction"); }
-    if (predict && pso_predict_due(1)) {
+    // A pipeline the archive gave without a compile says nothing of a compile later in the submission, and the walk costs more than it did: the first draw that does compile starts it
+    if (predict && !(fast && archived) && pso_predict_due(1)) {
         uint64_t scan_t0 = bp_now(); pso_predict_rest();
         g_bp_pso_ns += bp_now() - scan_t0;   // Keep lookahead work in the pipeline-miss timing, as before
     }
