@@ -36437,7 +36437,7 @@ static void draw_multi(const p_multi_draw *m) {
             return;
         }
     }
-    if (!big_ind && n <= MDX_SLOTS && m->stride && mdx_wanted(dw, di) && pv_ex) {
+    if (!big_ind && n <= MDX_SLOTS && m->stride && mdx_wanted(dw, di) && (pv_ex || m->stride < 0)) {   // a negative stride has no range copy: each record is masked by itself, with no count wait
         g_mdx_range = m; g_md_masked_calls++; g_md_masked += n;
     } else {
         n = MIN(n, mdi_count(m->cnt));
