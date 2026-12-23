@@ -306,7 +306,13 @@ static void pool_serials(void) {
         uint64_t sg=atomic_load(&g_ser_gen);
         fam_set_valid(o,wh); fam_set_valid(o,0);   // a size switch to the ID's size and away: each notes only the live serial
         uint64_t notes=atomic_load(&g_ser_gen)-sg;
-        CHECK(notes==2,"a size round trip notes only the live serial (2 notes), not obsolete serials");
+        uint64_t s1=0,s2=0; int k1=own_note_at(sg+1,&s1),k2=own_note_at(sg+2,&s2);
+        CHECK(notes==2 && k1 && k2 && s1==live && s2==0,"a size round trip notes the live serial once, not obsolete serials; the second switch, with no table look between, only moves the generation");
+        sg=atomic_load(&g_ser_gen);
+        { int g=0,l=0,lr=0,tr=0,d=0; os_unfair_lock_lock(&g_rmu); (void)pool_entry(0,MTLTextureType2D,MTLPixelFormatInvalid,ID,UINT64_MAX,&g,&l,&lr,&tr,&d,NULL); os_unfair_lock_unlock(&g_rmu); }
+        fam_set_valid(o,wh); s1=0; k1=own_note_at(atomic_load(&g_ser_gen),&s1);
+        CHECK(atomic_load(&g_ser_gen)==sg+1 && k1 && s1==live,"after a table looked at it, the next size switch notes the live serial again");
+        fam_set_valid(o,0);
         // Grow capacity via a burst of live IDs, unregister them all, then insert one new serial: all burst serials must drop immediately without waiting to refill capacity.
         tex_t burst[BURST];
         for (int i=0;i<BURST;i++) {
