@@ -289,7 +289,7 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
-        /// nxnative: queries whether a raw global memory lookup keeps its last entry's start, end and delta in private words, so a hit reads no pool table word (a profile's shader_raw_regs). No effect: the radix lookup and the coalesced loads' dmsh_raw_base replace the last entry's cache.
+        /// nxnative: queries whether a raw global memory lookup keeps its last entry's start, span and delta in private words, so a hit reads no pool table word (a profile's shader_raw_regs, GlobalToStorage.EmitRawLastHolds).
         /// </summary>
         /// <returns>True for the private words, false to read the table on every lookup</returns>
         bool QueryHostRawRangeRegisters()

@@ -1181,17 +1181,45 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             Operand lblSkip = Label();
 
-            // Look up the pool entry directly through the loop-free 4-level radix table (dmsh_raw_find, kept inline with zero software register cache).
-            Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, addrLow, addrHigh);
-            context.BranchIfFalse(lblSkip, context.ICompareNotEqual(foundIdx, Const(0)));
-            Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
-            Operand deltaLo = MapWord(found, 4);
-            Operand deltaHi = MapWord(found, 5);
-            Operand selected = writes ? foundIdx : null;
+            Operand deltaLo;
+            Operand deltaHi;
+            Operand selected;
 
-            if (readLog)
+            if (gpuAccessor.QueryHostRawRangeRegisters())
             {
-                EmitRawReadLog(context, logBinding, foundIdx);
+                // nxnative (the profile key shader_raw_regs): the entry this helper chose last in this invocation is tried first, from private words (EmitRawLastHolds), so a hit reads no table
+                // word; only a miss walks the radix directory. A load logs the entry when it chose it, not on every hit after that
+                int range = resourceManager.AddRawLastRangeMemory(writes);
+                Operand lblChosen = Label();
+                context.BranchIfTrue(lblChosen, EmitRawLastHolds(context, range, addrLow, addrHigh, out _));
+                Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, addrLow, addrHigh);
+                context.BranchIfFalse(lblSkip, context.ICompareNotEqual(foundIdx, Const(0)));
+                EmitRawLastStore(context, range, MapWord, foundIdx, writes);
+
+                if (readLog)
+                {
+                    EmitRawReadLog(context, logBinding, foundIdx);
+                }
+
+                context.MarkLabel(lblChosen);
+                deltaLo = context.Load(StorageKind.LocalMemory, range, Const(RawLastDeltaLow));
+                deltaHi = context.Load(StorageKind.LocalMemory, range, Const(RawLastDeltaHigh));
+                selected = writes ? context.Load(StorageKind.LocalMemory, range, Const(RawLastIndex)) : null;
+            }
+            else
+            {
+                // Look up the pool entry directly through the loop-free 4-level radix table (dmsh_raw_find, kept inline with zero software register cache).
+                Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, addrLow, addrHigh);
+                context.BranchIfFalse(lblSkip, context.ICompareNotEqual(foundIdx, Const(0)));
+                Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
+                deltaLo = MapWord(found, 4);
+                deltaHi = MapWord(found, 5);
+                selected = writes ? foundIdx : null;
+
+                if (readLog)
+                {
+                    EmitRawReadLog(context, logBinding, foundIdx);
+                }
             }
 
             if (writes)
@@ -1311,6 +1339,46 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 : gtsContext.AddFunction(operation, isMultiTarget: true, [], function);
 
             return true;
+        }
+
+        // nxnative (the profile key shader_raw_regs, IGpuAccessor.QueryHostRawRangeRegisters): the pool table entry a raw helper chose last in this invocation, in private words of that helper's own
+        // (ResourceManager.AddRawLastRangeMemory): the entry's start, its span in bytes (the table's word 7) and its delta, and for a store or an atomic its index, which the write log needs. A shader
+        // reads structure after structure from one pool, so most lookups choose the entry the one before chose: Ocarina of Time's ground mist (5ad65c0eefd09c7f) makes 43 lookups a pixel, 42 of
+        // them hits. The table's ranges are disjoint, so the directory would name the same entry, and the host binds one table for a whole draw or dispatch, so the words cannot go stale.
+        // The words start at zero, and an entry that crosses a 4 GiB line has a span of 0 (dmsh_abi.h; the host splits such a range, nvn_mtl.m gmem_emit): a span of 0 holds no address, so both
+        // take the directory
+        public const int RawLastWords = 5;
+        private const int RawLastStartLow = 0;
+        private const int RawLastStartHigh = 1;
+        private const int RawLastSpan = 2;
+        private const int RawLastDeltaLow = 3;
+        private const int RawLastDeltaHigh = 4;
+        private const int RawLastIndex = 5;
+
+        private static Operand EmitRawLastHolds(EmitterContext context, int range, Operand addrLow, Operand addrHigh, out Operand rest)   // rest: the bytes from the address to the range's end, if it holds it
+        {
+            Operand span = context.Load(StorageKind.LocalMemory, range, Const(RawLastSpan));
+            Operand offset = context.ISubtract(addrLow, context.Load(StorageKind.LocalMemory, range, Const(RawLastStartLow)));
+            rest = context.ISubtract(span, offset);
+
+            return context.BitwiseAnd(
+                context.ICompareEqual(addrHigh, context.Load(StorageKind.LocalMemory, range, Const(RawLastStartHigh))),
+                context.ICompareLessUnsigned(offset, span));
+        }
+
+        private static void EmitRawLastStore(EmitterContext context, int range, Func<Operand, int, Operand> mapWord, Operand foundIdx, bool withIndex)
+        {
+            Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
+            context.Store(StorageKind.LocalMemory, range, Const(RawLastStartLow), mapWord(found, 0));
+            context.Store(StorageKind.LocalMemory, range, Const(RawLastStartHigh), mapWord(found, 1));
+            context.Store(StorageKind.LocalMemory, range, Const(RawLastSpan), mapWord(found, 7));
+            context.Store(StorageKind.LocalMemory, range, Const(RawLastDeltaLow), mapWord(found, 4));
+            context.Store(StorageKind.LocalMemory, range, Const(RawLastDeltaHigh), mapWord(found, 5));
+
+            if (withIndex)
+            {
+                context.Store(StorageKind.LocalMemory, range, Const(RawLastIndex), foundIdx);
+            }
         }
 
         // nxnative (the profile key shader_raw_read_log): set the chosen entry's bit of the read log. Read first: a bit is set once
@@ -2463,10 +2531,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         }
 
         // Resolve (startLo, startHi, maxNeed) once for a <= 4 KiB window of coalesced raw loads.
-        // Fast path (cache hit with rem >= maxNeed): zero gmem_map loads, zero dmsh_raw_find calls.
+        // Fast path (shader_raw_regs: the last window's entry holds the start, and rem >= maxNeed): zero gmem_map loads, zero dmsh_raw_find calls.
         // Straddle path (rem < maxNeed): at most one 4 KiB page boundary lies inside [start, start + maxNeed), so one extra dmsh_raw_find
         // resolves entry 1 (h1, split, r1) up front; member loads then never issue any noinline call.
-        private static int GetRawBaseFunction(GtsContext gtsContext, ResourceManager resourceManager, int mapBinding, int logBinding)
+        private static int GetRawBaseFunction(GtsContext gtsContext, ResourceManager resourceManager, int mapBinding, int logBinding, bool rangeRegs)
         {
             if (gtsContext.RawBaseFunction >= 0)
             {
@@ -2483,30 +2551,65 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
             }
 
+            Operand Remaining(Operand found)   // the bytes from the window's start to the entry's end, ~0 past 4 GiB
+            {
+                Operand eLo = MapWord(found, 2);
+                Operand eHi = MapWord(found, 3);
+                Operand remLo = context.ISubtract(eLo, startLo);
+                Operand borrow = context.ConditionalSelect(context.ICompareLessUnsigned(eLo, startLo), Const(1), Const(0));
+                Operand remHi = context.ISubtract(context.ISubtract(eHi, startHi), borrow);
+                return context.ConditionalSelect(context.ICompareNotEqual(remHi, Const(0)), Const(-1), remLo);
+            }
+
             int[] baseMem = resourceManager.GetRawBaseMemory();
 
             Operand r0Local = Local();
             Operand lblStraddle = Label();
             Operand lblUnmapped = Label();
 
-            Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, startLo, startHi);
-            context.BranchIfFalse(lblUnmapped, context.ICompareNotEqual(foundIdx, Const(0)));
+            Operand dLo;
+            Operand dHi;
+            Operand missRem;
 
-            if (logBinding >= 0)
+            if (rangeRegs)
             {
-                EmitRawReadLog(context, logBinding, foundIdx);
+                // nxnative (the profile key shader_raw_regs): the entry the window before started in is tried first, from private words (EmitRawLastHolds). A window that runs past its end takes the
+                // straddle path below, as after a lookup; that path's second entry is not kept
+                int range = resourceManager.AddRawLastRangeMemory(false);
+                Operand lblChosen = Label();
+                missRem = Local();
+                Operand holds = EmitRawLastHolds(context, range, startLo, startHi, out Operand rest);
+                context.Copy(missRem, rest);
+                context.BranchIfTrue(lblChosen, holds);
+                Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, startLo, startHi);
+                context.BranchIfFalse(lblUnmapped, context.ICompareNotEqual(foundIdx, Const(0)));
+
+                if (logBinding >= 0)
+                {
+                    EmitRawReadLog(context, logBinding, foundIdx);
+                }
+
+                EmitRawLastStore(context, range, MapWord, foundIdx, false);
+                context.Copy(missRem, Remaining(context.IMultiply(foundIdx, Const(GmemMapEntryWords))));
+                context.MarkLabel(lblChosen);
+                dLo = context.Load(StorageKind.LocalMemory, range, Const(RawLastDeltaLow));
+                dHi = context.Load(StorageKind.LocalMemory, range, Const(RawLastDeltaHigh));
             }
+            else
+            {
+                Operand foundIdx = context.Call(GetRawFindFunction(gtsContext, mapBinding), true, startLo, startHi);
+                context.BranchIfFalse(lblUnmapped, context.ICompareNotEqual(foundIdx, Const(0)));
 
-            Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
-            Operand dLo = MapWord(found, 4);
-            Operand dHi = MapWord(found, 5);
+                if (logBinding >= 0)
+                {
+                    EmitRawReadLog(context, logBinding, foundIdx);
+                }
 
-            Operand eLo = MapWord(found, 2);
-            Operand eHi = MapWord(found, 3);
-            Operand remLo = context.ISubtract(eLo, startLo);
-            Operand borrow = context.ConditionalSelect(context.ICompareLessUnsigned(eLo, startLo), Const(1), Const(0));
-            Operand remHi = context.ISubtract(context.ISubtract(eHi, startHi), borrow);
-            Operand missRem = context.ConditionalSelect(context.ICompareNotEqual(remHi, Const(0)), Const(-1), remLo);
+                Operand found = context.IMultiply(foundIdx, Const(GmemMapEntryWords));
+                dLo = MapWord(found, 4);
+                dHi = MapWord(found, 5);
+                missRem = Remaining(found);
+            }
 
             Operand missHostLo = context.IAdd(startLo, dLo);
             Operand missCarry = context.ConditionalSelect(context.ICompareLessUnsigned(missHostLo, startLo), Const(1), Const(0));
@@ -2774,7 +2877,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 int maxNeed = g.MaxEnd - g.MinOff;
                 int logBinding = gpuAccessor.QueryHostRawReadLog() &&
                     resourceManager.TryGetStorageBufferBinding(GmemMapCbSlot, GmemLogCbOffset, write: true, out int readLogBinding) ? readLogBinding : -1;
-                int baseFn = GetRawBaseFunction(gtsContext, resourceManager, mapBinding, logBinding);
+                int baseFn = GetRawBaseFunction(gtsContext, resourceManager, mapBinding, logBinding, gpuAccessor.QueryHostRawRangeRegisters());
                 int[] baseMem = resourceManager.GetRawBaseMemory();
                 Operand rawR0 = Local();
                 Operand h0Lo = Local();

@@ -36,7 +36,8 @@ BORDER_EMU = GAME.get('shader_border_emu', '1') == '1'   # 0: border_emu leaves 
 #   shader_fragw_fold: a pixel shader's perspective inputs drop their x * w * (1 / w) whichever operand of either multiply comes first (Optimizer.EliminateMultiplyByFragmentCoordWCommuted)
 #   shader_ftz_cmp: a .FTZ comparison with a constant flushes nothing the constant decides (InstEmit.GetFtzFPComparison)
 #   shader_unord_cmp: an unordered float comparison is the negation of the ordered opposite, one comparison instead of three and two ORs (InstEmit.GetFPComparison)
-#   shader_raw_loop, shader_raw_regs: accepted, no effect (the pool table is read through a radix directory: there is no search loop and no last entry to keep)
+#   shader_raw_loop: accepted, no effect (the pool table is read through a radix directory: there is no search loop)
+#   shader_raw_regs: a raw lookup keeps its last entry's start, span and delta in private words, so a hit reads neither the directory nor the entry (GlobalToStorage.EmitRawLastHolds)
 #   shader_prmt_runs: an Ampere PRMT with a constant selector is written by runs of bytes, a shift and a mask each, not an extract, a mask, a shift and an OR per byte (InstEmitAmpereAlu.APrmtRuns)
 #   shader_no_rescale: no division of gl_FragCoord.xy and no texel-fetch or size rescale by the support buffer's render scale, which the host always fills with 1.0 (InstEmitAttribute.EmitIpa, TexturePass)
 XLATE_KEYS = {'shader_fragw_fold': 'fragw_fold', 'shader_ftz_cmp': 'ftz_cmp', 'shader_unord_cmp': 'unord_cmp', 'shader_raw_loop': 'raw_loop', 'shader_raw_regs': 'raw_regs', 'shader_no_rescale': 'no_rescale', 'shader_prmt_runs': 'prmt_runs'}

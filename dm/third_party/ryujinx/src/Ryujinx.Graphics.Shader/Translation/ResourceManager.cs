@@ -1,6 +1,7 @@
 using Ryujinx.Common;
 using Ryujinx.Graphics.Shader.IntermediateRepresentation;
 using Ryujinx.Graphics.Shader.StructuredIr;
+using Ryujinx.Graphics.Shader.Translation.Optimizations;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -226,6 +227,14 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
 
             return _rawCacheMemory2Ids;
+        }
+
+        // nxnative: the pool table entry a raw global memory helper chose last (GlobalToStorage.EmitRawLastHolds with shader_raw_regs): its start, span and delta, and its index for a helper that writes;
+        // one array for each helper, zero at the start
+        public int AddRawLastRangeMemory(bool withIndex)
+        {
+            return Properties.AddLocalMemory(new MemoryDefinition(
+                $"gmem_range_{Properties.LocalMemories.Count}", AggregateType.Array | AggregateType.U32, GlobalToStorage.RawLastWords + (withIndex ? 1 : 0), zeroInit: true));
         }
 
         // nxnative: words 1 to 3 of a raw vector load (GlobalToStorage.TryGenerateRawStorageOp), one for the shader: the helper writes them and the loads of those words read them
