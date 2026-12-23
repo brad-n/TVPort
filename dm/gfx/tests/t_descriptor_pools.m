@@ -1,5 +1,9 @@
 // A recorded descriptor index is resolved against the execution pool, including an inherited pool and a pool changed after a bind. Synthetic NVN commands and 3D images only.
 #define nvn_game_fps nvn_game_fps_mtl_default
+// The checks here look at border twin samplers, which a profile with shader_border_emu 0 (Ocarina of Time) does not make: this test turns them on whatever GAME it is built for
+#include "game_profile.h"
+#undef DM_GAME_SHADER_BORDER_EMU
+#define DM_GAME_SHADER_BORDER_EMU 1
 #include "../nvn/nvn_mtl.m"
 #undef nvn_game_fps
 #define g_ft g_ft_hle

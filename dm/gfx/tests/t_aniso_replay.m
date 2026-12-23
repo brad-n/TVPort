@@ -2,6 +2,10 @@
 // verifies raised vs game-anisotropy sampler states (including border-colour twins), cached treg_t.view_nl / treg_levels,
 // argument-block sampler selection across SAMPT, SAMP, border twins, SAMPU (single & array), SAMPI, SAMPA (driver table),
 // SAMPH (htab_gpu), and SAMPD, plus a real GPU explicit-gradient LUT-strip pass through both SAMP and SAMPA.
+// The checks here look at border twin samplers, which a profile with shader_border_emu 0 (Ocarina of Time) does not make: this test turns them on whatever GAME it is built for
+#include "game_profile.h"
+#undef DM_GAME_SHADER_BORDER_EMU
+#define DM_GAME_SHADER_BORDER_EMU 1
 #include "../nvn/nvn_mtl.m"
 #include <math.h>
 uint64_t g_t0_ns;
