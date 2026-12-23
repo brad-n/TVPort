@@ -335,10 +335,12 @@ static void event_signal_no_cut(void) {
 static void frame_shares_allocator(void) {
     enum { N=24 };
     printf("CASE a frame's submissions share a command allocator\n");
+    mtl_q2_activate();   // DM_NVN_MTLQ2: a queue that only computes turns the second Metal queue on at its 33rd command buffer, which drains the GPU once; here, before the gate holds it
     *source=before; *result=sentinel;
     id<MTLSharedEvent> gate=[g_dev newSharedEvent];
     if (!gate) abort();
     pthread_mutex_lock(&g_sub_mu); os_unfair_lock_lock(&g_res_mu); [g_q4 waitForEvent:gate value:1];
+    if (g_q4b) [g_q4b waitForEvent:gate value:1];   // these command buffers compute only, so they go to the second queue
     uint64_t waits=g_alloc_waits, shares=g_alloc_shares; int pool=g_alloc_n, ring=g_vis_ring_n; os_unfair_lock_unlock(&g_res_mu); pthread_mutex_unlock(&g_sub_mu);
     static NVNsync fences[N]; static job jobs[N]; int submitted=0, encoded=0;
     for(int i=0;i<N;i++) {
