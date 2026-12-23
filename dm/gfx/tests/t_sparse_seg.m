@@ -318,6 +318,8 @@ int main(void) { @autoreleasepool {
         mtl_sub_begin(); finish();
         CHECK("86%->93% escalation triggers critical mem_trim immediately", atomic_load(&g_mp_trims) == trw + 2 && g_budget_trim_lv == 3);
         g_tu_now += BUDGET_TRIM_CRIT_DS;
+        defer_drain(); res_commit();   // what the last trim let go leaves the set now: its commit reads the real size, over the one given here
+        atomic_store(&g_res_alloc_bytes, (real_ws / 100ull) * 93ull);
         mtl_sub_begin(); finish();
         CHECK("sustained 93% critical mem_trim re-runs after BUDGET_TRIM_CRIT_DS", atomic_load(&g_mp_trims) == trw + 3);
 
