@@ -18,13 +18,13 @@ static void pass(id<MTLTexture> t, const char *what) {
     p.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
     id<MTL4RenderCommandEncoder> e = enc_r_begin_pass(p); enc_r_end_pass(e);
 }
-static void barrier_case(void) {
+static void barrier_case(void) {   // its game barrier orders indirect data, which takes the full entry barrier (an ORDER_PRIMITIVES one alone waits for a draw that needs it, DM_NVN_BARRIER_PRIM)
     uint64_t w0[6], w1[6], s0, f0, s1, f1;
     id<MTLTexture> plain = tex_mtl(&ta);
     // 1. no image heap: the relaxed barriers as before (the first pass of a run is full, the rest saved; a game barrier makes one full)
     state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); g_last_end_relaxed = 0; g_game_barrier = 0;
     mtl_barrier_stats(&s0, &f0); mtl_barrier_why(w0);
-    pass(plain, "a"); pass(plain, "b"); pass(plain, "c"); g_game_barrier = 1; pass(plain, "d"); pass(plain, "e");
+    pass(plain, "a"); pass(plain, "b"); pass(plain, "c"); g_game_barrier = NVN_BARRIER_ORDER_INDIRECT_DATA_BIT; pass(plain, "d"); pass(plain, "e");
     mtl_barrier_stats(&s1, &f1); mtl_barrier_why(w1);
     CHECK(f1 - f0 == 2 && s1 - s0 == 3, "no heap: first pass and the pass after a game barrier are full, the other three saved");
     CHECK(w1[4] - w0[4] == 1 && w1[3] - w0[3] == 1, "no heap: reasons are 'previous encoder not relaxed' and 'game barrier'");
@@ -39,7 +39,7 @@ static void barrier_case(void) {
     pass(plain, "1"); pass(plain, "2"); pass(plain, "3");   // full, saved, saved
     pass(g_ha, "h");                                        // heap attachment: saved (its aliases flushed before its fragments)
     pass(plain, "4"); pass(plain, "5");                     // saved, saved
-    g_game_barrier = 1; pass(plain, "6"); pass(plain, "7"); // game barrier: full; saved
+    g_game_barrier = NVN_BARRIER_ORDER_INDIRECT_DATA_BIT; pass(plain, "6"); pass(plain, "7"); // game barrier: full; saved
     pass(plain, "8"); g_pass_swrite = 1; enc_r_end_pass(enc_r_begin_pass(({ MTL4RenderPassDescriptor *p = [MTL4RenderPassDescriptor new]; p.colorAttachments[0].texture = plain; p.colorAttachments[0].loadAction = MTLLoadActionClear; p.colorAttachments[0].storeAction = MTLStoreActionStore; p; })));   // shader writes: the next start barrier flushes (alias_mark), no full barrier
     g_pass_swrite = 0; pass(plain, "9");                    // saved
     mtl_barrier_stats(&s1, &f1); mtl_barrier_why(w1);
