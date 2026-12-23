@@ -64,11 +64,14 @@ static int all_zero(id<MTLTexture> t) {
 
 int main(void) { @autoreleasepool {
     mtl_init(); void *mem = NULL; posix_memalign(&mem, 16384, 64 << 20); memset(mem, 0, 64 << 20);
-    CHECK(rh_cap_bytes(5ull << 30) == RH_CAP_SMALL && rh_cap_bytes(6ull << 30) == RH_CAP && rh_cap_bytes(0) == RH_CAP,
+    // The defaults, or what the switches of a run of the Makefile's set: DM_NVN_RH_CAP_MB is the cap for every working set, and a DM_NVN_RH_FIT_DIV of 8 or more takes no slack
+    const char *cap_env = getenv("DM_NVN_RH_CAP_MB"), *div_env = getenv("DM_NVN_RH_FIT_DIV");
+    uint64_t cap_set = cap_env ? strtoull(cap_env, NULL, 10) << 20 : 0; int slack = !div_env || strtoull(div_env, NULL, 10) < 8;
+    CHECK(rh_cap_bytes(5ull << 30) == (cap_set ? cap_set : RH_CAP_SMALL) && rh_cap_bytes(6ull << 30) == (cap_set ? cap_set : RH_CAP) && rh_cap_bytes(0) == (cap_set ? cap_set : RH_CAP),
           "recycled heap cap uses 64 MiB under 6 GiB working set and 256 MiB otherwise");
     CHECK(rh_new_heap_size(8u << 20, 1, 5ull << 30) == (8u << 20) &&
-          rh_new_heap_size(8u << 20, 1, 6ull << 30) == (9u << 20) &&
-          rh_new_heap_size(64u << 20, 1, 6ull << 30) == (68u << 20) &&
+          rh_new_heap_size(8u << 20, 1, 6ull << 30) == (slack ? 9u << 20 : 8u << 20) &&
+          rh_new_heap_size(64u << 20, 1, 6ull << 30) == (slack ? 68u << 20 : 64u << 20) &&
           rh_new_heap_size(8u << 20, 0, 6ull << 30) == (8u << 20),
           "new recycled heap size skips slack under 6 GiB working set and caps slack at RH_SLACK otherwise");
     pool_t pool = {.magic = MAGIC('P','O','O','L'), .flags = NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE, .mem = mem, .size = 64 << 20};
@@ -207,7 +210,8 @@ int main(void) { @autoreleasepool {
     {   // a large target: an eighth more would be 6 MB nothing uses
         tex_t big = target(&pool, 95020, 0, 3072, 2048); mtl_tex_init(&big);
         id<MTLTexture> tbig = tex_mtl(&big); MTLSizeAndAlign nb = [g_dev heapTextureSizeAndAlignWithDescriptor:tex_desc(&big, 0)];
-        CHECK(tbig && tbig.heap && tbig.heap.size >= nb.size && tbig.heap.size <= nb.size + RH_SLACK + 65536, "a large target's new heap is at most RH_SLACK larger than it");
+        const char *lossy = getenv("DM_NVN_RT_LOSSY");   // a lossy target takes about half of what the lossless descriptor asks for: its heap holds what it really takes
+        CHECK(tbig && tbig.heap && tbig.heap.size >= (lossy && atoi(lossy) ? tbig.allocatedSize : nb.size) && tbig.heap.size <= nb.size + RH_SLACK + 65536, "a large target's new heap is at most RH_SLACK larger than it");
         tbig = nil; mtl_tex_release(&big); mtl_alias_drop_pool(&pool); settle();
     }
     {   // the cap: five waiting heaps of a quarter of it, a quarter more than it holds, and the oldest go when a submission begins (the newest stay)

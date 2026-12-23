@@ -442,7 +442,7 @@ int main(void) { @autoreleasepool {
         CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "the RGBA8Unorm → RGBA16F submission completes");
         CHECK(matches(written, colour, MTLRegionMake2D(0, 0, 1920, 1080), black), "RGBA8Unorm → RGBA16F keeps its encoding (mode 2 does not share mode 1's sRGB view)");
         // Unverified float → float and hardware-decoded sRGB input stay on the game's shader
-        { uint64_t kept_same = g_up_mfx_kept;
+        if (!bil) { uint64_t kept_same = g_up_mfx_kept;   // bounds what MetalFX's perceptual mode takes; the bilinear draw takes any format
           S.tex[5][0] = 701; S.img[5][1] = 702; mtl_sub_begin();
           CHECK(!up_mfx_encode(named) && g_up_mfx_kept == kept_same + 1, "UP_COLOR_SAME rejects float → float (RGBA16F → RGBA16F)");
           S.tex[5][0] = 710; S.img[5][1] = 709;
@@ -452,7 +452,7 @@ int main(void) { @autoreleasepool {
         // Dynamic resolution (GitHub issue #1290): the game moves its input rectangle inside one 1920x1080 texture, at the origin or not. The scaler is made once for the box
         // MIN(in, orr) (1920x1080 here, no +2 padding; 1280x720 for a 1280x720 output), and each rectangle — including box - 2 and box - 1 edge boundaries — matches a Metal 3
         // scaler made for exactly its size. The texture holds a pattern changing from texel to texel everywhere so an unrepeated band past the rectangle shows at the right/bottom.
-        {
+        if (!bil) {   // MetalFX's box scalers and references: none with DM_UPSCALER=bilinear
             enum { TW = 1920, TH = 1080 };
             tex_t dyn = texture(89, TW, TH, NVN_FORMAT_RGBA16F); dyn.d.flags |= NVN_TEXTURE_FLAGS_IMAGE; mtl_tex_init(&dyn); mtl_reg_tex(712, &dyn, NULL);
             id<MTLBuffer> pat = [g_dev newBufferWithLength:(NSUInteger)TW * TH * 8 options:MTLResourceStorageModeShared];

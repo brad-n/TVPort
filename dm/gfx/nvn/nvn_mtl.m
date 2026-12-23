@@ -4425,7 +4425,8 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass_ex(MTL4RenderPassDes
     int defer_prim = !clear_only && !g_rp_wrote_buf && (g_game_barrier & GAME_BARRIER_FULL) == NVN_BARRIER_ORDER_PRIMITIVES_BIT && barrier_prim_on();
     if (g_last_end_relaxed && (clear_only || !(g_game_barrier & GAME_BARRIER_FULL) || defer_prim) && bg) { g_bar_skip++;   // ordered by the relaxed end barrier; the alias flush, when aliases exist, is a consumer barrier before this pass's fragments (see m4_end)
         if (defer_prim) g_prim_pend = 1;
-        MTL4VisibilityOptions vis = resource_vis(); int need = ad_pass(d), sc = alias_scope(), on = sc && sw_on(sc);   // see ad_pass
+        int need = ad_pass(d), sc = alias_scope(), on = sc && sw_on(sc);   // see ad_pass
+        MTL4VisibilityOptions vis = need || !on ? start_vis() : resource_vis();   // start_vis clears the dirty state: only where the barrier below can carry the flush (DM_NVN_ALIAS_DIRTY)
         ad_dump(d, need, 1);
         if (need || !on) { g_ad_need += need; g_ad_free += !need; ad_clear(); } else g_ad_free++;
         g_ad_relaxed = 1; g_ad_flushed = need || !on || !(vis & MTL4VisibilityOptionResourceAlias);
@@ -4561,7 +4562,7 @@ static uint64_t g_blit_splits;   // copies / buffer updates / fills that ended a
 uint64_t mtl_blit_splits(void) { return g_blit_splits; }
 static int enc_open(void);
 static int g_blit_ct;   // the open copy encoder has the compute argument table set (dispatches share it, dispatch_enc)
-static id<MTL4ComputeCommandEncoder> blit_open(void) { if (g_tf_enc) tf_pass_end(); if (!g_blit) { g_blit = enc_b_begin(g_cb); [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:blit_vis()]; gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0; } return g_blit; }
+static id<MTL4ComputeCommandEncoder> blit_open(void) { if (g_tf_enc) tf_pass_end(); if (!g_blit) { g_blit = enc_b_begin(g_cb); [g_blit barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:start_vis() | (g_blit_alias ? MTL4VisibilityOptionResourceAlias : 0)]; gp_begin(g_blit, 'C', nil); g_bw_n = g_br_n = g_dw_n = g_dr_n = 0; g_blit_ops = 0; g_blit_ct = 0; } return g_blit; }
 static void ubd_flush(void); static int g_nubd;   // the inline updates deferred (see mtl_sub_update)
 static int g_ubd_landing;
 static id<MTL4ComputeCommandEncoder> blit_raw(void) {
@@ -36469,7 +36470,14 @@ static uint32_t om_draw_writes(NvShader *const sh[5], uint32_t chmask, int known
     uint32_t w = 0; for (int k = 0; k < 8; k++) if ((chmask >> (4 * k)) & 0xf) w |= 1u << k;
     return w;
 }
-static uint32_t om_prog_writes(NvProg *pr, uint32_t chmask) { NvShader *sh[5] = {0}; if (pr) for (int st = 0; st < 5; st++) sh[st] = pr->sh[st]; return om_draw_writes(sh, chmask, pr != nil); }
+// The draw about to be encoded: one that reads from the tile may send a colour output to another attachment (lmap: attachment i takes output lmap[i]), which the pass must hold as well
+static uint32_t om_prog_writes(NvProg *pr, uint32_t chmask) {
+    NvShader *sh[5] = {0}; if (pr) for (int st = 0; st < 5; st++) sh[st] = pr->sh[st];
+    uint32_t w = om_draw_writes(sh, chmask, pr != nil), m = w;
+    const uint8_t *lm = g_pso_lmap ? g_pso_lmap : g_fb_tseq == g_draw_seq && g_fb_tfn ? g_fb_tlmap : NULL;
+    if (lm) for (int i = 0; i < 8; i++) if (lm[i] < 8 && (w >> lm[i] & 1)) m |= 1u << i;
+    return m;
+}
 static uint32_t om_slot_reads(NvProg *pr) {   // the colour attachments the draw's fragment shader samples through a texture or image slot (fb_prepare's candidates)
     NvShader *fs = pr ? pr->sh[1] : nil; uint32_t m = 0; if (!fs) return 0;
     for (int i = 0; i < fs->rf.nb; i++) { const nvn_rbind *b = &fs->rf.b[i];
@@ -36489,7 +36497,11 @@ static int om_scan(const uint8_t *p, om_st *o, int depth) {
             case OP_END: return OM_RET;
             case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
             case OP_CALL: { uint64_t t; memcpy(&t, a, 8); if (depth >= 8) return OM_ALL; int r = om_scan((const uint8_t *)t, o, depth + 1); if (r != OM_RET) return r; break; }
-            case OP_SET_RT: if (rt_same(&R.rt, (const p_set_rt *)a)) break; return OM_END;   // the same targets again: the pass goes on (rtc_on); others end it
+            case OP_SET_RT: {   // the same targets again, or none (deferred unbind, g_unb): the pass goes on; others end it
+                const p_set_rt *r = a; if (rt_same(&R.rt, r)) break;
+                int empty = !r->depth; for (int k = 0; k < r->n && k < 8; k++) if (r->color[k]) empty = 0;
+                if (empty && rtc_on() && unb_on()) break;
+                return OM_END; }
             case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_DRAW_TEX: case OP_CLEAR_TEX: case OP_DISPATCH: return OM_END;
             case OP_DLSS: return OM_ALL;
             case OP_CLEAR_COLOR: { const p_clear_color *c = a; if (c->index >= 0 && c->index < 8) o->cneed |= 1u << c->index; else o->cneed = 0xff; break; }

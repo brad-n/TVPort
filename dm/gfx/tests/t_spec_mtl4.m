@@ -2,7 +2,7 @@
 // (fn4_note / fn4_of), and Metal hands out one function object for an entry point of the same library data, so a shader loaded a second time notes the function a live pipeline
 // is built from. MTL4Compiler aborts on a fragment function that declares constants and has no values (validateWithDevice, debug layer or not): Star Fox, after the barrel-roll
 // training. Checks: a function noted again with no values (shader_load's first note of each entry) keeps its specialized descriptor, also while another thread reads it as a
-// pipeline build does; a function noted only with no values (tf_fn, mesh_obj) gets an empty set, and an MTLDevice pipeline (pso_build_dev) gets it specialized; a second request for
+// pipeline build does; an entry point loaded with no values of its own (tf_fn, mesh_obj: fn_load) gets the defaults, and an MTLDevice pipeline (pso_build_dev) gets it specialized; a second request for
 // a name with other values (nf_fn's R11G11B10F variants) is a function of its own, with a base of its own, whose pipelines draw with its values while the first request's keep theirs.
 // A check that would hand Metal an unspecialized function reports the failure instead of building (Metal would abort the run)
 #include "../nvn/nvn_mtl.m"
@@ -67,8 +67,8 @@ int main(void) { @autoreleasepool {
     if (atomic_load(&open)) fprintf(stderr, "unspecialized descriptor seen %llu times in %llu reads\n", (unsigned long long)atomic_load(&open), (unsigned long long)atomic_load(&reads));
     CHECK(atomic_load(&open) == 0, "a reader never sees the function unspecialized while it is loaded again");
 
-    // An entry point noted only with no values (tf_fn, mesh_obj, never through fn_spec): an empty set, on the Metal 4 path and for an MTLDevice pipeline
-    id<MTLFunction> f3 = fn4_note([L newFunctionWithName:@"cfs3"], L, @"cfs3", nil);
+    // An entry point loaded with no values of its own (tf_fn, mesh_obj): specialized with the defaults, on the Metal 4 path and for an MTLDevice pipeline
+    id<MTLFunction> f3 = fn_load(L, @"cfs3", &err);   // fn4_note leaves such a function alone (upstream's form of the same fix): the loader specializes it with the defaults
     CHECK(is_spec(f3), "a function with constants noted with no values gets a specialized descriptor");
     if (is_spec(f3)) CHECK(draw_one(pso_build(desc(vs, f3), 1, &pe)) == 0.25f, "its Metal 4 pipeline draws with the constant at its default");
     id<MTLFunction> d3 = fn_dev(f3);

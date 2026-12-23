@@ -52,6 +52,7 @@ static void edge_test_free(void *p) {
 - (NSUInteger)length { return len; }
 - (NSUInteger)allocatedSize { return len; }
 - (id)heap { return nil; }
+- (MTLStorageMode)storageMode { return MTLStorageModeShared; }   // asked by the fork's residency accounting (res_kind)
 @end
 
 @interface FakeEdgeDev : NSObject { @public FakeEdgeBuf *next; } @end
