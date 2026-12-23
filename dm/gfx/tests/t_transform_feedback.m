@@ -129,8 +129,12 @@ int main(int argc,char **argv) { @autoreleasepool {
     bind(o2,60);state(0,NULL);dw.first=80;tf_draw(pr,&dw,NULL);state(1,NULL);
     mtl_tf_stats(t1);CHECK(on?t1[2]-t0[2]==1&&g_nubd==1:t1[2]-t0[2]==2,"an inline update that no capture reads leaves the capture pass open");
     S.vbuf[0].address=(uint64_t)upd;S.vbuf[0].size=64;   // a vertex stream the update wrote
+    // the capture's vertex shader fetches that stream (vs_streams): a bound stream no attribute reads is no read of the update
+    nvn_refl *rf=&pr->sh[0]->rf;const int nv=rf->nv,nattr=S.nattr;
+    rf->nv=1;rf->v[0].nvn=0;S.nattr=1;S.attr[0].fmt=NVN_FORMAT_RGBA32F;S.attr[0].stream=0;g_vattr_gen++;
     bind(o3,60);state(0,NULL);dw.first=90;tf_draw(pr,&dw,NULL);state(1,NULL);
     mtl_tf_stats(t2);CHECK(t2[2]-t1[2]==1&&!g_nubd,"a capture that reads an inline update deferred in the open pass starts another pass, after the update");
+    rf->nv=nv;S.nattr=nattr;S.attr[0].fmt=0;g_vattr_gen++;
     S.vbuf[0].address=0;S.vbuf[0].size=0;
     mtl_sub_update(bytes,(uint64_t)o4,60);
     bind(o4,60);state(0,NULL);dw.first=100;tf_draw(pr,&dw,NULL);state(1,NULL);
