@@ -28,8 +28,8 @@ static int stubs_in(id<MTLBuffer> map) {
 static NSString *const SRC = @"#include <metal_stdlib>\nusing namespace metal;\nstruct Ent { ulong lo, hi, delta; uint hint, stub; };\n"
     "kernel void rd(device const Ent* map [[buffer(0)]], device atomic_uint* log [[buffer(1)]], device const ulong* addr [[buffer(2)]], device uint* out [[buffer(3)]], uint id [[thread_position_in_grid]]) {\n"
     "  ulong a = addr[id]; out[id] = 0;\n"
-    "  for (uint k = 1; k < 8192; k++) { Ent e = map[k]; if (e.lo == ~0ul) break;\n"
-    "    if (a >= e.lo && a < e.hi) { atomic_fetch_or_explicit(&log[256 + (k >> 5)], 1u << (k & 31), memory_order_relaxed); out[id] = *reinterpret_cast<device const uint*>(a + e.delta); return; } } }\n";
+    "  for (uint k = 1; k < 16384; k++) { Ent e = map[k]; if (e.lo == ~0ul) break;\n"
+    "    if (a >= e.lo && a < e.hi) { atomic_fetch_or_explicit(&log[512 + (k >> 5)], 1u << (k & 31), memory_order_relaxed); out[id] = *reinterpret_cast<device const uint*>(a + e.delta); return; } } }\n";
 static id<MTLComputePipelineState> g_ps;
 static void gpu_read(id<MTLBuffer> map, id<MTLBuffer> log, const uint64_t *addr, int n, uint32_t *out) {
     if (!g_ps) { NSError *e = nil; id<MTLLibrary> l = [g_dev newLibraryWithSource:SRC options:nil error:&e]; if (!l) { fprintf(stderr, "%s\n", e.description.UTF8String); abort(); }
