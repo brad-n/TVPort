@@ -1,7 +1,7 @@
 // Shader trimming at run time (dm/gfx/nvn/nvn_shader_trim.inc): a trimmed library from test_shader_trim.py --fixture (real Mac libraries; v_src, f_src, v_src2, f_src2 and f_bad packed, f_bad's
 // frame damaged). Checks which files the image packs, that a packed file is absent for the pipeline prebuild and the prefetch at program creation until something loads it (msl_has,
 // t_trim_quiet, trim_prefetch_skip), that shader_get loads a packed shader by inflating its frame once into the cache folder (its other libraries then come from there), that threads asking for the same shader at once inflate it once, that a damaged frame
-// fails once with a red line and no crash, that a program of two packed shaders draws, and that the shaders it loaded are recorded in pso_user.tsv. Run again with `again` (a second start
+// fails once with a red line and no crash, that a program of two packed shaders draws, and that the shaders it drew with are recorded in pso_user.tsv. Run again with `again` (a second start
 // over the same cache folder): the shaders come from the cache folder, none is inflated.
 // make GAME=<id> check_t_shader_trim (./t_shader_trim <fixture dir> [again])
 #include "../nvn/nvn_mtl.m"
@@ -95,8 +95,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     CHECK(shader_get(B(@"v_used"), 0) != nil);   // a shader the lists named loads from the image, nothing inflated for it
     draw_check();
     NSString *rec = [NSString stringWithContentsOfFile:user encoding:NSUTF8StringEncoding error:nil];
-    NSString *row_v = [NSString stringWithFormat:@"S\t%@\t0\n", B(@"v_src")], *row_f = [NSString stringWithFormat:@"S\t%@\t1\n", B(@"f_src2")];
-    CHECK([rec containsString:row_v] && [rec containsString:row_f]);
+    // Loads alone are not recorded (upstream 28d41fc9d: no standalone S rows); the drawn pair's pipeline row names both shaders, which is what shader_trim.py keeps unpacked
+    NSString *(^hex)(NSString *) = ^(NSString *key) { NSMutableString *h = [NSMutableString string]; for (const char *c = key.UTF8String; *c; c++) [h appendFormat:@"%02x", (unsigned char)*c]; return h; };
+    int named = 0; for (NSString *row in [rec componentsSeparatedByString:@"\n"]) named |= [row hasPrefix:@"R\t"] && [row containsString:hex(B(@"v_src2"))] && [row containsString:hex(B(@"f_src2"))];
+    CHECK(named);
     CHECK(!trim_prefetch_skip(B(@"f_src2")));   // inflated (or from the cache folder): the prefetch takes it as any library
     trim_log_stats("at the end");
     CHECK(g_trim.max_ns > 0 || again);
