@@ -25,8 +25,8 @@ static NSString *const SRC = @"#include <metal_stdlib>\nusing namespace metal;\n
     "struct Ent { ulong lo, hi, delta; uint hint, stub; };\n"
     "kernel void rd(device const Ent* map [[buffer(0)]], device atomic_uint* log [[buffer(1)]], device const ulong* addr [[buffer(2)]], device uint* out [[buffer(3)]], uint id [[thread_position_in_grid]]) {\n"
     "  ulong a = addr[id]; out[id] = 0;\n"
-    "  for (uint k = 1; k < 8192; k++) { Ent e = map[k]; if (e.lo == ~0ul) break;\n"
-    "    if (a >= e.lo && a < e.hi) { atomic_fetch_or_explicit(&log[256 + (k >> 5)], 1u << (k & 31), memory_order_relaxed); out[id] = *reinterpret_cast<device const uint*>(a + e.delta); return; } } }\n";
+    "  for (uint k = 1; k < 16384; k++) { Ent e = map[k]; if (e.lo == ~0ul) break;\n"
+    "    if (a >= e.lo && a < e.hi) { atomic_fetch_or_explicit(&log[512 + (k >> 5)], 1u << (k & 31), memory_order_relaxed); out[id] = *reinterpret_cast<device const uint*>(a + e.delta); return; } } }\n";
 static id<MTLComputePipelineState> g_sb, g_rd;
 static void pipes(void) {
     NSError *e = nil; id<MTLLibrary> l = [g_dev newLibraryWithSource:SRC options:nil error:&e]; if (!l) { fprintf(stderr, "%s\n", e.description.UTF8String); abort(); }
@@ -78,9 +78,9 @@ int main(void) { @autoreleasepool {
     CHECK("the binding's range is resident", resident_over(base + 70 * MB, MB) == 1);
     CHECK("the pool's start is not wired", resident_over(base, 32 * MB) == 0);
     { os_unfair_lock_lock(&g_mu); const pool_ent *p = &g_pools[g_npool - 1]; CHECK("the chunk starts at its stride and holds the range", p->base == base + 64 * MB && p->base + p->buf.length >= base + 71 * MB && p->base + p->buf.length <= base + 96 * MB); os_unfair_lock_unlock(&g_mu); }
-    // Unknown extent (length 1) in a small pool: the buffer reaches the pool's end, as its whole buffer did; the GPU writes far past BIG_UNKNOWN's reach from a lookup low in the pool
+    // Unknown extent (MTL_LEN_UNKNOWN) in a small pool: the buffer reaches the pool's end, as its whole buffer did; the GPU writes far past BIG_UNKNOWN's reach from a lookup low in the pool
     void *mb = NULL; uint64_t mo = 0, gpu = 0;
-    CHECK("unknown extent found", mtl_gpu_addr(base + 8 * MB + 4, 1, &mb, &mo, &gpu));
+    CHECK("unknown extent found", mtl_gpu_addr(base + 8 * MB + 4, MTL_LEN_UNKNOWN, &mb, &mo, &gpu));
     CHECK("unknown extent reaches the pool's end", (uint64_t)(uintptr_t)((__bridge id<MTLBuffer>)mb).contents + ((__bridge id<MTLBuffer>)mb).length == base + 96 * MB);
     { id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder]; [be fillBuffer:(__bridge id<MTLBuffer>)mb range:NSMakeRange(mo + 80 * MB, 4096) value:0xa5]; [be endEncoding]; [cb commit]; [cb waitUntilCompleted];
       CHECK("a write 80 MB past an unknown-extent lookup lands", mem[88 * MB + 4] == 0xa5 && mem[88 * MB + 4095] == 0xa5); }
@@ -90,7 +90,7 @@ int main(void) { @autoreleasepool {
     // A pool of BIG_MIN answers an unknown extent with one buffer of the whole pool (upstream 34856df4, big_full; it used to be a chunk reaching BIG_UNKNOWN past the address)
     uint8_t *big = mmap(NULL, 640 * MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (big == MAP_FAILED) abort();
     mtl_pool_add(big, 640 * MB); CHECK("the large pool in chunks, not small", g_nbig == 2 && !g_big[1].small);
-    CHECK("large pool, unknown extent found", mtl_gpu_addr((uint64_t)(uintptr_t)big + 100 * MB + 4, 1, &mb, &mo, &gpu));
+    CHECK("large pool, unknown extent found", mtl_gpu_addr((uint64_t)(uintptr_t)big + 100 * MB + 4, MTL_LEN_UNKNOWN, &mb, &mo, &gpu));
     { id<MTLBuffer> b = (__bridge id<MTLBuffer>)mb; uint64_t end = (uint64_t)(uintptr_t)b.contents + b.length;
       CHECK("large pool, unknown extent: one buffer of the whole pool", (uint64_t)(uintptr_t)b.contents <= (uint64_t)(uintptr_t)big + 100 * MB + 4 && end == (uint64_t)(uintptr_t)big + 640 * MB); }
     // Raw global memory, learned: every window of the small pool not chunked is a stub, and so is its resident chunk not read lately (as a resident pool not read lately is). A raw load reads 0
