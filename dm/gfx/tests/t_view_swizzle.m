@@ -43,7 +43,7 @@ static void swizzle_case(int tid, int format, int view_format, int uploaded, con
     uint8_t host[16]; memcpy(host, pixels, bytes);   // an upload stores the RGB565 family in Metal's order (pkg_upload_)
     if (uploaded && rb_packed_shift(format)) rb_swap_rows(host, bytes, 1, 1, bytes, bytes, rb_packed_shift(format));
     [base replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:host bytesPerRow:bytes];
-    if (uploaded) { t.has_layout = 1; t.mem = (uint8_t *)pixels; NvPkg *pk = [NvPkg new]; pk->tex = base; pk->span = pixels; pk->seen = nvn_dirty_now(); serial_put(t.serial, pk); }
+    if (uploaded) { t.has_layout = 1; t.mem = (uint8_t *)pixels; NvPkg *pk = [NvPkg new]; pk->tex = base; pk->span = nvn_dirty_span(pixels, bytes); pk->seen = nvn_dirty_now(); serial_put(t.serial, pk); }
     else serial_put(t.serial, base);
     view_t v = {0}; if (mapping) { v.set_swizzle = 1; memcpy(v.swz, mapping, 4); }
     if (view_format) { v.set_format = 1; v.format = view_format; }
@@ -187,7 +187,8 @@ static void depth_red_case(int tid, int depth_format, int red_format) {
 }
 int main(void) { @autoreleasepool {
     mtl_init();
-    uint16_t pixels[2] = {0x001f, 0xf800};
+    // the game's texture memory is in a tracked pool, and a package keeps the handle of its range (pkg_upload_): a view stays cached while that range's generation holds
+    uint16_t *pixels = valloc((size_t)getpagesize()); pixels[0] = 0x001f; pixels[1] = 0xf800; nvn_dirty_add_range(pixels, (size_t)getpagesize());
     uint8_t rgb1[4] = {NVN_SWZ_R, NVN_SWZ_G, NVN_SWZ_B, NVN_SWZ_ONE};
     uint8_t map[4] = {NVN_SWZ_B, NVN_SWZ_R, NVN_SWZ_ONE, NVN_SWZ_ZERO};
     float rgb[8] = {1,0,0,1, 0,0,1,1};
@@ -218,7 +219,7 @@ int main(void) { @autoreleasepool {
         init_fill_case(420 + i, packed[i], NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS);
     }
     // RGBA4: R, G, B, A from bit 0 up (Metal's ABGR4 holds them reversed), every nibble different; (B, G, R, A) is Super Mario RPG's shadowmask mapping
-    uint16_t rgba4[2] = {0x8421, 0x0f00};
+    uint16_t *rgba4 = pixels + 2; rgba4[0] = 0x8421; rgba4[1] = 0x0f00;   // in the same tracked page
     uint8_t bgra[4] = {NVN_SWZ_B, NVN_SWZ_G, NVN_SWZ_R, NVN_SWZ_A};
     float rgba4f[8] = {1/15.f,2/15.f,4/15.f,8/15.f, 0,0,1,0}, bgra4f[8] = {4/15.f,2/15.f,1/15.f,8/15.f, 1,0,0,0};
     swizzle_case(432, NVN_FORMAT_RGBA4, 0, 1, rgba4, 4, NULL, NULL, rgba4f);
