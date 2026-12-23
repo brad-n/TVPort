@@ -241,7 +241,8 @@ int main(void) {
     }
 
     init_state(state, 60.0f, 0);
-    set_f32(state, 0x10, 0.75f);
+    set_f32(state, 0x10, 0.5f);
+    set_f32(view, 0xe58, 3.0f); set_f32(view, 0xe50, 4.0f);   // the engine: [+0xe58] x ratio / [+0xe50]
     set_f32(view, 0xe5c, 0.75f);
     uint64_t nzcv = 0x50000000ULL, r16[2] = {0xdeadbeef00000001ULL, 0xcafebabe00000002ULL};
     uint64_t q30[4] = {10, 20, 30, 40};
@@ -251,9 +252,9 @@ int main(void) {
     // Status 2 -> 0 (not applied yet).
     assert(call_rs_status(pack_ret(0.75f, 2), state, view, &nzcv, r16) == 0);
     assert(nzcv == 0x50000000ULL && r16[0] == 0xdeadbeef00000001ULL && r16[1] == 0xcafebabe00000002ULL);
-    // Store stub multiplies s0 by 0.75 and records it at state +0x290 and view +0xe5c.
+    // Store stub puts the host's 0.5 in place of the level's ratio (3 x 0.5 / 4, whatever s0 was) and records it at state +0x290 and view +0xe5c.
     float scaled = call_rs_store(0.75f, state, view, &nzcv, r16, q30);
-    assert(scaled == 0.5625f && get_f32(view, 0xe5c) == 0.5625f && get_f32(state, 0x290) == 0.5625f);
+    assert(scaled == 0.375f && get_f32(view, 0xe5c) == 0.375f && get_f32(state, 0x290) == 0.375f);
     assert(nzcv == 0x50000000ULL && r16[0] == 0xdeadbeef00000001ULL && r16[1] == 0xcafebabe00000002ULL);
     assert(q30[0] == 10 && q30[1] == 20 && q30[2] == 30 && q30[3] == 40);
     // Next frame: [view + 0xe5c] == state +0x290, so status 2 stays 2 (no extra recompute).
@@ -261,7 +262,7 @@ int main(void) {
     // If a scene reset overwrites [view + 0xe5c] back to unscaled 0.75, status 2 -> 0 re-triggers once.
     set_f32(view, 0xe5c, 0.75f);
     assert(call_rs_status(pack_ret(0.75f, 2), state, view, &nzcv, r16) == 0);
-    assert(call_rs_store(0.75f, state, view, &nzcv, r16, q30) == 0.5625f);
+    assert(call_rs_store(0.75f, state, view, &nzcv, r16, q30) == 0.375f);
     assert(call_rs_status(pack_ret(0.75f, 2), state, view, &nzcv, r16) == 2);
 
     puts("ok");

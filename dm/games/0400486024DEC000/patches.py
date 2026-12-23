@@ -127,8 +127,8 @@ def dynamic_resolution(ctx):
 # loop after it (+0xdd8, which clears the "scale changed" bit 3 of [x20+0xe2c]) run only in a frame where the dynamic-resolution update (main+0x805aa0, which always returns the
 # level's float scale in w0) answers status 0, a new scale: at a steady frame rate it answers status 2, so a stub at the store alone changes nothing until the game comes under load.
 # Two stubs: at the update's answer (+0xce4, ubfx of its status byte) a host scale in (0.0, 1.0) whose last stored value (state +0x290, private area after drs_controller) does not
-# match [x20+0xe5c] makes any non-1 status 0 so that frame recomputes the sizes (and re-applies if [x20+0xe5c] is ever reset); at the store (+0xd48) the freshly computed s0 is
-# multiplied by the host's scale and recorded at state +0x290. The level stub above returns level 0 under such a scale, so the size is fixed; 1.0 (the loader's default) runs the
+# match [x20+0xe5c] makes any non-1 status 0 so that frame recomputes the sizes (and re-applies if [x20+0xe5c] is ever reset); at the store (+0xd48) the scale is
+# computed again with the host's scale in place of the level's ratio and recorded at state +0x290 (fork: upstream multiplies by both, so 0.5 drew 732x412 where the setting has always meant 960x540). The level stub above returns level 0 under such a scale, so the size is fixed; 1.0 (the loader's default) runs the
 # game's own code. Registers and flags are preserved except x8 (the status read next) and s0 (stored, dead after +0xd48: reloaded at +0xd84).
 # 1.1.3 (main+0x31a72a0, 0xfc4 bytes) has the same function with its argument kept on the stack instead of in w22, and x22 where x23 was: eight bytes less before
 # these sites, the same words at +0xcdc and +0xd40 there (render_scale_113)
@@ -160,7 +160,7 @@ def render_scale_status_body(state_adrp, reg=20, field=0xe5c):   # 19 words; sta
         0xa8c247f0)                       # ldp x16,x17,[sp],#32
 
 
-def render_scale_store_body(state_adrp, reg=20, field=0xe5c):   # 16 words; state_adrp is word 2 (ADRP x16, state) or MOV x16, x1 in unit tests
+def render_scale_store_body(state_adrp, reg=20, field=0xe5c):   # 19 words; state_adrp is word 2 (ADRP x16, state) or MOV x16, x1 in unit tests
     at = lambda k: 4 * k
     return (
         0xadbf7ffe,                       # stp q30,q31,[sp,#-32]!
@@ -169,11 +169,14 @@ def render_scale_store_body(state_adrp, reg=20, field=0xe5c):   # 16 words; stat
         0xd53b4211,                       # mrs x17,nzcv
         0xbd40121e,                       # ldr s30,[x16,#0x10]    the host scale
         0x1e2023c8,                       # fcmp s30,#0.0
-        _bcond(at(6), at(12), 0xd),       # b.le original          unset, negative or NaN
+        _bcond(at(6), at(15), 0xd),       # b.le original          unset, negative or NaN
         0x1e2e101f,                       # fmov s31,#1.0
         0x1e3f23c0,                       # fcmp s30,s31
-        _bcond(at(9), at(12), 0xa),       # b.ge original          1.0 or more
-        0x1e3e0800,                       # fmul s0,s0,s30         the game's scale x the host's
+        _bcond(at(9), at(15), 0xa),       # b.ge original          1.0 or more
+        0xbd400000 | (((field - 4) // 4) << 10) | (reg << 5),            # ldr s0,[x<reg>,#<field>-4]    the engine's own form, [+0xe58] x ratio / [+0xe50],
+        0x1e3e0800,                       # fmul s0,s0,s30         with the host's scale in place of the level's ratio
+        0xbd400000 | (((field - 0xc) // 4) << 10) | (reg << 5) | 31,     # ldr s31,[x<reg>,#<field>-12]
+        0x1e3f1800,                       # fdiv s0,s0,s31
         0xbd029200,                       # str s0,[x16,#0x290]    applied value (checked by the status stub)
         0xbd000000 | ((field // 4) << 10) | (reg << 5),   # original: str s0,[x<reg>,#<field>]
         0xd51b4211,                       # msr nzcv,x17
@@ -198,7 +201,7 @@ def render_scale(ctx):
     s = here()
     for w in render_scale_store_body(ADRP(16, s + 4 * 2, ctx.state), reg, field): emit(w)
     emit(B(here(), store + 4))
-    ctx.put(store, [B(store, s)], 'final 3D view scale x the host render scale below 1.0 (1.0 = the game\'s own)')
+    ctx.put(store, [B(store, s)], '3D view scale = the host render scale below 1.0 (1.0 = the game\'s own)')
     ctx.render_scale = 1
 
 
