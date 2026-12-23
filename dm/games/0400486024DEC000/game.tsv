@@ -45,7 +45,7 @@ shader_border_emu	0
 # ground mist on Apple8 GPUs (Mac mini M2 Pro, as the Apple TV's A15), found when tv-all-sync3 took upstream 918e9f34 (gallery 140-149)
 shader_select_guards	0
 # shader_raw_regs and shader_wide_device are on for every game now (dm/games/README.md): measured here first, the ground mist pass (5ad65c0eefd09c7f, 43 lookups a pixel)
-# went from 2.12 to 1.72 ms a frame on the Mac mini (M2 Pro, TV-like settings). shader_raw_loop measured no gain: off (shader_raw_regs and shader_raw_loop have no effect since the upstream sync)
+# went from 2.12 to 1.72 ms a frame on the Mac mini (M2 Pro, TV-like settings). shader_raw_loop measured no gain: off (shader_raw_loop has no effect since the upstream sync)
 
 # ---- Frame rate ----
 # The game steps its time by a frame ratio, its base rate / its frame rate, whatever the frame took: frames longer than a vsync played in slow motion. The ratio takes the host's
