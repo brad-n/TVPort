@@ -17,7 +17,7 @@ static int cases, failed;
 #define EXPECT(n,w,v) do { int a=(w), b=(v); cases++; printf("%s expected %d -> got %d %s\n",n,a,b,a==b?"PASS":"FAIL"); failed+=a!=b; } while (0)
 
 enum { NP = 8, PSZ = 512 << 10 };
-static int resident(const void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
+static int resident(const void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
 static void *pool_mem(size_t n) { void *m = NULL; if (posix_memalign(&m, getpagesize(), n)) abort(); memset(m, 0, n); return m; }
 static void empty_subs(int n) { for (int i = 0; i < n; i++) { mtl_sub_begin(); mtl_sub_commit(); mtl_wait_at(atomic_load(&g_fence), UINT64_MAX, WS_SYNC); } }
 static void touch_sub(void *mem) { void *b; uint64_t o; mtl_sub_begin(); mtl_addr((uint64_t)(uintptr_t)mem, 16, &b, &o); mtl_sub_commit(); mtl_wait_at(atomic_load(&g_fence), UINT64_MAX, WS_SYNC); }
@@ -33,8 +33,8 @@ static void copy_sub(void *cmd_mem, const uint8_t *src, uint8_t *dst) {
     state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); mtl_exec(nvn_rec_linear(h, NULL)); mtl_sub_commit();
     h_nvnSyncWait(&sync, 5000000000ull);
 }
-static uint64_t pool_bytes(void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1); uint64_t z = i >= 0 ? g_pools[i].buf.allocatedSize : 0; pthread_mutex_unlock(&g_mu); return z; }
-static void set_used(void *mem, uint64_t v) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1); if (i >= 0) atomic_store(g_pools[i].used, v); pthread_mutex_unlock(&g_mu); }
+static uint64_t pool_bytes(void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1); uint64_t z = i >= 0 ? g_pools[i].buf.allocatedSize : 0; os_unfair_lock_unlock(&g_mu); return z; }
+static void set_used(void *mem, uint64_t v) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1); if (i >= 0) atomic_store(g_pools[i].used, v); os_unfair_lock_unlock(&g_mu); }
 
 int main(void) { @autoreleasepool {
     setenv("DM_NVN_POOL_UNWIRE", "0", 1);   // pool_age out of the way

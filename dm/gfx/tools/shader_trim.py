@@ -15,7 +15,7 @@
 # Usage: shader_trim.py split --lib <b-chain[.img]> --map <shader_map.tsv> --used <list>... --out <dir> [--level 19] [--jobs N] [--dict-kb 1024]
 #        shader_trim.py check <dir or image>   every packed shader's frame inflates to the files its index line names, and none of them is also a plain entry
 #        shader_trim.py count --used <list>...   the number of shaders the lists name
-import argparse, collections, concurrent.futures as cf, hashlib, json, os, random, re, struct, sys, tempfile, threading, time
+import argparse, collections, concurrent.futures as cf, gzip, hashlib, json, os, random, re, struct, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'tools'))
@@ -56,7 +56,7 @@ def read_used(paths):
     (shader_seen.tsv, partial-keys.txt). A missing list names nothing"""
     keys, rows = set(), collections.Counter()
     for p in paths:
-        try: f = open(p, 'r', errors='replace')
+        try: f = gzip.open(p, 'rt', errors='replace') if str(p).endswith('.gz') else open(p, 'r', errors='replace')   # pso_manifest.tsv.gz
         except OSError: continue
         with f:
             for ln in f:

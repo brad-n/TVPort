@@ -7,6 +7,9 @@
 #include "../hle_movie_av1.c"
 #include "../hle_movie_hevc.c"
 #include "movie_hevc_fixture.h"
+// hle_movie.c: VideoToolbox is available for the whole of this test
+int movie_vt_wait(movie_vt_control *control) { (void)control; return 1; }
+int movie_vt_wait_unavailable(movie_vt_control *control) { (void)control; return 0; }
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -72,14 +75,15 @@ int main(void) {
     assert(mhevc_key(U[0].p, 2, &s1) && s1 == 0);
 
     // The reference: the AV1 decoder alone
-    mav1 *ref = mav1_new(); assert(ref->hevc); mhevc_free(ref->hevc); ref->hevc = NULL;
+    static movie_vt_control vt;
+    mav1 *ref = mav1_new(&vt); assert(ref->hevc); mhevc_free(ref->hevc); ref->hevc = NULL;
     assert(!strcmp(mav1_backend(ref), "dav1d"));
     int nref = run(ref, 0, NU, F_ref, NULL);
     assert(nref == NU);
     for (int i = 0; i < nref; i++) assert(F_ref[i].ts == ts_of(i) && F_ref[i].w == 96 && F_ref[i].h == 64);
 
     // The pack: the same pictures, each out of its own unit's decode (nothing for the drain), with the unit's time
-    mav1 *a = mav1_new(); assert(a->hevc && !strcmp(mav1_backend(a), "HEVC sidecars, else dav1d"));
+    mav1 *a = mav1_new(&vt); assert(a->hevc && !strcmp(mav1_backend(a), "HEVC sidecars, else dav1d"));
     assert(g_pack.nm == 1 && g_pack.ne == (uint32_t)NU);
     int distinct = 0;
     for (uint32_t i = 0; i < g_pack.ne; i++) { int seen = 0; for (uint32_t j = 0; j < i; j++) seen |= g_pack.e[j].key == g_pack.e[i].key; distinct += !seen; }

@@ -2,7 +2,7 @@
 // that NvPkg out as the texture, and the view code called texture methods on it: "-[NvPkg buffer]: unrecognized selector" in tex_by_id (Ocarina of Time, learning a song on the ocarina;
 // reported by a community fork, ninboy-hat-for-macos). One way there: nvnMemoryPoolFinalize drops the pool's CPU-written classifications (cpu_tex_drop_pool) while the pool's magic is
 // still set, and the replay thread resolves a texture of that pool in between. Here that state is made directly: a CPU-written texture resolved once (an NvPkg), its classification
-// dropped. Every exit must give the uploaded Metal texture: tex_mtl, tex_made, treg_tex, and tex_by_id's view of it, also for a retired ID whose kept view (DM_NVN_VIEW_KEEP) is checked again
+// dropped. Every exit must give the uploaded Metal texture: tex_mtl, tex_made, treg_tex, and tex_by_id's view of it, also for a retired ID whose kept view is checked again
 #define nvn_game_fps nvn_game_fps_mtl_default
 #include "../nvn/nvn_mtl.m"
 #undef nvn_game_fps
@@ -58,7 +58,7 @@ int main(void) { @autoreleasepool {
     os_unfair_lock_unlock(&g_rmu);
     CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "the submission completed");
 
-    // A retired ID (the texture finalized, its descriptor still registered) whose view DM_NVN_VIEW_KEEP keeps, checked again in the same window
+    // A retired ID (the texture finalized, its descriptor still registered) whose view stays cached, checked again in the same window
     h_nvnTextureFinalize(&tx);
     mtl_sub_begin(); os_unfair_lock_lock(&g_rmu); id<MTLTexture> v2 = tex_by_id(5); os_unfair_lock_unlock(&g_rmu);
     CHECK(g_treg[5].retired && is_tex(v2), "the retired ID resolves");

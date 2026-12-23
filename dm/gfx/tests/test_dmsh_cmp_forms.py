@@ -39,7 +39,7 @@ class Forms(Translated):
         for code in (fset(13, b=0xff), fset(1, imm=0x3f800000), fset(12, ftz=False)):
             self.assertEqual(self.kept(code), self.kept(code, ftz_cmp=False, unord_cmp=False))
         self.assertTrue(FLUSH_SELECT.search(self.kept(fset(13, b=0xff))))   # the register against RZ is flushed, as before
-        self.assertIn('isnan', self.kept(fset(12, ftz=False)))
+        self.assertIn('isnan', self.kept(fset(10, ftz=False)))   # EQU; every other unordered comparison is a negation without the option
 
     def test_against_rz_no_flush(self):
         want = {1: r'<= \(?-1\.17549', 3: r'< 1\.17549', 4: r'>= 1\.17549', 6: r'> \(?-1\.17549', 2: r'(?s)abs\(.*< 1\.17549', 5: r'(?s)abs\(.*>= 1\.17549'}
@@ -47,8 +47,9 @@ class Forms(Translated):
             for u in (0, 8):
                 msl = self.kept(fset(p | u, b=0xff), ftz_cmp=True)
                 self.assertFalse(FLUSH_SELECT.search(msl), (NAMES[p | u], msl[-1500:]))
-                self.assertRegex(msl, w, NAMES[p | u])
-                self.assertEqual('isnan' in msl, bool(u), NAMES[p | u])   # the unordered forms keep their NaN test
+                if u: self.assertRegex(msl, r'= !_\d+;', NAMES[p | u])   # the unordered form: the negation of the ordered opposite's one comparison
+                else: self.assertRegex(msl, w, NAMES[p | u])
+                self.assertNotIn('isnan', msl, NAMES[p | u])
 
     def test_rz_first_mirrors_the_comparison(self):   # RZ < x is x > 0: x >= FLT_MIN
         hi, lo = fset(1, b=0x13)

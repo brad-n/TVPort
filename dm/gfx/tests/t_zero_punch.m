@@ -54,9 +54,9 @@ int main(void) { @autoreleasepool {
     void *mb = NULL; uint64_t mo = 0, gpu = 0; CHECK("the pool made resident", mtl_gpu_addr(base + 41 * MB, 64, &mb, &mo, &gpu));
     uint64_t sk0 = g_zp_skip_gpu; double b0 = blocks_mb();
     CHECK("a resident pool: nothing punched", round_(base + 40 * MB, base + 44 * MB) == 0 && g_zp_skip_gpu == sk0 + 1);
-    pthread_mutex_lock(&g_mu); for (int i = 0; i < g_npool; i++) if (g_pools[i].key == g_m) { if (g_pools[i].res) { res_remove(g_pools[i].buf); g_pools[i].res = 0; g_pool_res_n--; } atomic_store(g_pools[i].used, g_done + 5); } pthread_mutex_unlock(&g_mu);
+    os_unfair_lock_lock(&g_mu); for (int i = 0; i < g_npool; i++) if (g_pools[i].key == g_m) { if (g_pools[i].res) { res_remove(g_pools[i].buf); g_pools[i].res = 0; g_pool_res_n--; } atomic_store(g_pools[i].used, g_done + 5); } os_unfair_lock_unlock(&g_mu);
     CHECK("used by a submission not completed: nothing punched", round_(base + 40 * MB, base + 44 * MB) == 0 && g_zp_skip_gpu == sk0 + 2);
-    pthread_mutex_lock(&g_mu); for (int i = 0; i < g_npool; i++) if (g_pools[i].key == g_m) atomic_store(g_pools[i].used, 0); pthread_mutex_unlock(&g_mu);
+    os_unfair_lock_lock(&g_mu); for (int i = 0; i < g_npool; i++) if (g_pools[i].key == g_m) atomic_store(g_pools[i].used, 0); os_unfair_lock_unlock(&g_mu);
     CHECK("no block was given back meanwhile", blocks_mb() >= b0);
     // Memory a sparse virtual pool maps elsewhere is left alone
     nvn_phys_remap_note((uintptr_t)(g_m + 48 * MB), (uintptr_t)(g_m + 52 * MB));

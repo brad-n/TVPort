@@ -32,6 +32,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         public Dictionary<int, Instruction> LocalMemories { get; } = new();
         public Dictionary<int, Instruction> SharedMemories { get; } = new();
 
+        public Instruction RayQueryScene { get; set; }
+        public Instruction RayQueryVariable { get; set; }
+        public Dictionary<int, Instruction> AccelerationStructures { get; } = new();
+
         public Dictionary<SetBindingPair, SamplerType> SamplersTypes { get; } = new();
         public Dictionary<SetBindingPair, SamplerDeclaration> Samplers { get; } = new();
         public Dictionary<SetBindingPair, ImageDeclaration> Images { get; } = new();
@@ -40,6 +44,13 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         public Dictionary<IoDefinition, Instruction> Outputs { get; } = new();
         public Dictionary<IoDefinition, Instruction> InputsPerPatch { get; } = new();
         public Dictionary<IoDefinition, Instruction> OutputsPerPatch { get; } = new();
+
+        // nxnative: indexed fragment inputs are always declared as individual Input vec4 variables
+        // (loc 0..15) with their SPH qualifiers and read directly (static) or via OpSwitch (dynamic),
+        // avoiding a 256-byte local array that triggers Apple AGX FB25954515 before discard_fragment.
+        public Instruction[] IndexedFragmentInputs { get; set; }
+        public Instruction IndexedFragmentInputElemType { get; set; }
+        public AggregateType IndexedFragmentInputScalarType { get; set; }
 
         public StructuredFunction CurrentFunction { get; set; }
         private readonly Dictionary<AstOperand, Instruction> _locals = new();
@@ -79,6 +90,9 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
         public AstBlock CurrentBlock { get; private set; }
 
         public SpirvDelegates Delegates { get; }
+        public Instruction SparseStorageLookup { get; set; }
+        public Instruction SparseStorageLoad { get; set; }
+        public Instruction SparseStorageStore { get; set; }
 
         public bool IsMainFunction { get; private set; }
         public bool MayHaveReturned { get; set; }
@@ -152,6 +166,12 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             List<Instruction> mainInterface = [];
 
             mainInterface.AddRange(Inputs.Values);
+
+            if (IndexedFragmentInputs != null)
+            {
+                mainInterface.AddRange(IndexedFragmentInputs);
+            }
+
             mainInterface.AddRange(Outputs.Values);
             mainInterface.AddRange(InputsPerPatch.Values);
             mainInterface.AddRange(OutputsPerPatch.Values);

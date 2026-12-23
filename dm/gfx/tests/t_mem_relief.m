@@ -56,20 +56,20 @@ static void tick(int n) { for (int i = 0; i < n; i++) { mtl_sub_begin(); mtl_sub
 static void settle(void) { tick(2); dispatch_sync(g_feedback_q, ^{}); defer_drain(); tick(2); dispatch_sync(g_feedback_q, ^{}); defer_drain(); }
 static void idle(void) { usleep((RR_MS + 150) * 1000); tick(RR_IDLE + 2 * RR_EVERY); settle(); }   // unused long enough for rr_retire
 static void look(uint64_t avail_mb) { g_mr_fake = (int64_t)avail_mb; usleep(25 * 1000); tick(1); }   // the next look (every 20 ms) sees this much available
-static uintptr_t shared_tex(const tex_t *t) { alias_key k = tex_alias_key(t); void *o; @autoreleasepool { pthread_mutex_lock(&g_smu); o = (__bridge void *)own_alias_get_locked(&k); pthread_mutex_unlock(&g_smu); } return (uintptr_t)o; }   // own pool: the owner's id return is autoreleased, which would keep the texture past its retirement
+static uintptr_t shared_tex(const tex_t *t) { alias_key k = tex_alias_key(t); void *o; @autoreleasepool { os_unfair_lock_lock(&g_smu); o = (__bridge void *)own_alias_get_locked(&k); os_unfair_lock_unlock(&g_smu); } return (uintptr_t)o; }   // own pool: the owner's id return is autoreleased, which would keep the texture past its retirement
 static int live(const tex_t *t) { return shared_tex(t) && serial_get(t->serial) != nil; }
 static uintptr_t heap_of(const tex_t *t) { @autoreleasepool { uintptr_t a = shared_tex(t); return a ? (uintptr_t)(__bridge void *)((__bridge id<MTLTexture>)(void *)a).heap : 0; } }   // no reference kept
-static int resident_addr(uintptr_t a) { if (!a) return 0; int r = 0; @autoreleasepool { pthread_mutex_lock(&g_res_mu); for (id o in g_res_objects) if ((uintptr_t)(__bridge void *)o == a) { r = 1; break; } pthread_mutex_unlock(&g_res_mu); } return r; }
+static int resident_addr(uintptr_t a) { if (!a) return 0; int r = 0; @autoreleasepool { os_unfair_lock_lock(&g_res_mu); for (id o in g_res_objects) if ((uintptr_t)(__bridge void *)o == a) { r = 1; break; } os_unfair_lock_unlock(&g_res_mu); } return r; }
 static unsigned waiting(void) { os_unfair_lock_lock(&g_rh_lk); unsigned n = g_rh_n; os_unfair_lock_unlock(&g_rh_lk); return n; }
 static uint64_t waiting_b(void) { os_unfair_lock_lock(&g_rh_lk); uint64_t b = 0; for (unsigned i = 0; i < g_rh_n; i++) b += g_rh[i].size; os_unfair_lock_unlock(&g_rh_lk); return b; }
 static int heap_waits(uintptr_t h) { os_unfair_lock_lock(&g_rh_lk); int r = 0; for (unsigned i = 0; i < g_rh_n; i++) r |= (uintptr_t)g_rh[i].heap == h; os_unfair_lock_unlock(&g_rh_lk); return r; }
 static uint64_t rt_heaps_b(void) {   // the dm.rt heaps the residency set holds (in a pool of its own: an array left in main's would keep every heap alive)
-    uint64_t b = 0; @autoreleasepool { pthread_mutex_lock(&g_res_mu); NSArray *a = g_res_objects.allObjects; pthread_mutex_unlock(&g_res_mu);
+    uint64_t b = 0; @autoreleasepool { os_unfair_lock_lock(&g_res_mu); NSArray *a = g_res_objects.allObjects; os_unfair_lock_unlock(&g_res_mu);
         for (id o in a) if ([o conformsToProtocol:@protocol(MTLHeap)] && [((id<MTLHeap>)o).label isEqualToString:@"dm.rt"]) b += ((id<MTLHeap>)o).size; }
     return b;
 }
-static void ledger_lines(void) { @autoreleasepool { pthread_mutex_lock(&g_res_mu); NSArray *a = g_res_objects.allObjects; pthread_mutex_unlock(&g_res_mu); lg_heaps(a); } }
-static void tally(lh_tot *t) { @autoreleasepool { pthread_mutex_lock(&g_res_mu); NSArray *a = g_res_objects.allObjects; pthread_mutex_unlock(&g_res_mu); lh_tally(a, t); } }
+static void ledger_lines(void) { @autoreleasepool { os_unfair_lock_lock(&g_res_mu); NSArray *a = g_res_objects.allObjects; os_unfair_lock_unlock(&g_res_mu); lg_heaps(a); } }
+static void tally(lh_tot *t) { @autoreleasepool { os_unfair_lock_lock(&g_res_mu); NSArray *a = g_res_objects.allObjects; os_unfair_lock_unlock(&g_res_mu); lh_tally(a, t); } }
 static uint64_t tsum(const lh_tot *t, int k) { uint64_t b = 0; for (int h = 0; h < LH_N; h++) b += t->b[k][h]; return b; }
 static uint64_t tlive(const lh_tot *t, int k) { return t->b[k][LH_LIVE0] + t->b[k][LH_LIVE1] + t->b[k][LH_LIVE2] + t->b[k][LH_LIVE3]; }
 static int all_green(tex_t *t) { @autoreleasepool {   // RGBA8 (0, 255, 0, 255) or RGBA16F (0, 1, 0, 1: half 0x3c00)
@@ -128,7 +128,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     // after a retire (the hold: twice that pause plus RR_MS, at most RR_HOLD_MS)
     tex_t A = target(&g_pool, 941201, 0, NVN_FORMAT_RGBA8, 1920, 1080), B = target(&g_pool, 941202, 0, NVN_FORMAT_RGBA16F, 1920, 1080);
     draw_all(&A); uintptr_t hA = heap_of(&A); tick(1); draw_all(&B); uintptr_t hB = heap_of(&B);
-    { alias_key k = tex_alias_key(&A); pthread_mutex_lock(&g_smu); nvn_hm_put(&g_rr_hold, &k, (void *)(uintptr_t)(RR_HOLD_MS + 1)); pthread_mutex_unlock(&g_smu); }
+    { alias_key k = tex_alias_key(&A); os_unfair_lock_lock(&g_smu); nvn_hm_put(&g_rr_hold, &k, (void *)(uintptr_t)(RR_HOLD_MS + 1)); os_unfair_lock_unlock(&g_smu); }
     uint64_t t_dead = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     tick(RR_IDLE + 2 * RR_EVERY); settle(); draw_all(&B);   // B, the target in use, is used again
     double since = (clock_gettime_nsec_np(CLOCK_MONOTONIC) - t_dead) / 1e9;
@@ -141,7 +141,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     uint64_t heaps0 = rt_heaps_b(), hsz = 0; unsigned wait0 = waiting();   // (A may hold one of W1-W3's heaps, see below)
     @autoreleasepool { for (int i = 0; i < 3; i++) hsz += ((__bridge id<MTLHeap>)(void *)hW[i]).size; }
     CHECK(tsum(&t0, 0) == heaps0 && heaps0 > 0, "the holders' MB add up to the dm.rt heaps in the residency set");
-    // A may have taken one of W1-W3's heaps (a Mac's heaps are an eighth larger than their first target, rh_headroom: W's 7.4 MB RGBA16F fits A's 8.3 MB RGBA8), so the waiting count is the list's
+    // A may have taken one of W1-W3's heaps (a Mac's heaps are an eighth larger than their first target, rh_new_heap_size: W's 7.4 MB RGBA16F fits A's 8.3 MB RGBA8), so the waiting count is the list's
     CHECK(waiting() >= 2 && t0.n[0][LH_WAIT] == waiting() && t0.b[0][LH_WAIT] == waiting_b() && waiting_b() <= hsz, "the waiting heaps are named as waiting (RH), with their sizes");
     CHECK(t0.n[0][LH_UNREF] == 2, "U1 and U2's heaps: unreferenced shared textures");
     CHECK(t0.n[0][LH_LIVE0] + t0.n[0][LH_LIVE1] + t0.n[0][LH_LIVE2] + t0.n[0][LH_LIVE3] == 2 && t0.dn[0] == 1 && t0.an[0] == 1, "A and B's heaps: live texture objects', A's drawn over since its last use, over storage the game came back to");

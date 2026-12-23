@@ -1,4 +1,4 @@
-# The Legend of Zelda: Ocarina of Time (Switch 2, update v131072)
+# The Legend of Zelda: Ocarina of Time (Switch 2: the v131072 NUP's update 1.1.1, and the 1.1.3 NUP)
 # Nintendo EPD's engine (sead / agl / gsys, Phive; project Owl, the Tears of the Kingdom engine's file layout), SDK 22.2.8 built for the Switch 2 (Ounce), NVN2 (Ampere shaders); modules main + subsdk0 (movie) + sdk.
 # Packed from a NUP container (scripts/pack_nup.py). Shaders: Shader/*.Nin_Ounce_NVN2.bfsha.zs (BNSH with Ampere code).
 
@@ -13,7 +13,10 @@ app_category	public.app-category.adventure-games
 pad_layout	full
 
 # ---- Versions ----
-build	v131072	v131072	main=e0f3ccfaf50065ae4ea01eb5aeb13b1a	subsdk0=b0110087a7b339ef74588d3bd0b4dd5d	sdk=1643a838814f9c10c696f930ed681e7f
+build	v131072	1.1.1	main=e0f3ccfaf50065ae4ea01eb5aeb13b1a	subsdk0=b0110087a7b339ef74588d3bd0b4dd5d	sdk=1643a838814f9c10c696f930ed681e7f
+# v0 is the 1.1.3 NUP: one base package holding the whole updated game (its header says v262144), and a NUP's base package is v0 whatever its header says.
+# 1.1.3 rebuilt main only; its subsdk0 and sdk are v131072's. The v131072 NUP's own base (1.0.0, main 33fa6c2c) packs as v0 too when chosen alone, and is not registered
+build	v0	1.1.3	main=b28817987aebb30dd74f48b5868d0847	subsdk0=b0110087a7b339ef74588d3bd0b4dd5d	sdk=1643a838814f9c10c696f930ed681e7f
 package	v131072
 shader_versions	v131072
 
@@ -24,10 +27,9 @@ zip_store	.zs:.bwav:.webm:.metallib
 
 # ---- Memory ----
 # The Switch 2 leaves games 9 GB of its 12 GB (Donkey Kong Bananza's figure). The NPDM declares 48 MB of system resource, so virtual address memory is on.
-# nninitStartup asks SetHeapSize 0x18ce00000 (6.2 GB) with the 9 GB pool, as Mario Kart World. 256 MB in front + 4 GB alias region + 256 MB stack region + 8 GB heap region: a starting split, to be measured
-mem_reserve	0x320000000
-mem_alias	0x100000000
-mem_map_limit	on
+# 256 MiB in front + 8 GiB heap + 256 MiB stacks + 8 GiB alias region. At 4 GiB the Chamber of Sages transition runs out of room for a 50.03 MiB address region (#3103).
+mem_reserve	0x420000000
+mem_alias	0x200000000
 mem_stack	0x10000000
 app_pool	0x240000000
 sys_resource	0x3000000
@@ -43,7 +45,7 @@ shader_border_emu	0
 # ground mist on Apple8 GPUs (Mac mini M2 Pro, as the Apple TV's A15), found when tv-all-sync3 took upstream 918e9f34 (gallery 140-149)
 shader_select_guards	0
 # shader_raw_regs and shader_wide_device are on for every game now (dm/games/README.md): measured here first, the ground mist pass (5ad65c0eefd09c7f, 43 lookups a pixel)
-# went from 2.12 to 1.72 ms a frame on the Mac mini (M2 Pro, TV-like settings). shader_raw_loop measured no gain: off
+# went from 2.12 to 1.72 ms a frame on the Mac mini (M2 Pro, TV-like settings). shader_raw_loop measured no gain: off (shader_raw_regs and shader_raw_loop have no effect since the upstream sync)
 
 # ---- Frame rate ----
 # The game steps its time by a frame ratio, its base rate / its frame rate, whatever the frame took: frames longer than a vsync played in slow motion. The ratio takes the host's
@@ -51,10 +53,6 @@ shader_select_guards	0
 fps_target	60
 
 # ---- Graphics ----
-# render_cond: conditional rendering is evaluated for every game, so no line here. Why it matters: agl wraps its clears in render conditions on Donkey Kong Bananza and Splatoon Raiders; the same library here
-draw_barriers	game
-# As Tears of the Kingdom: the terrain's height, blend and hole maps are written by the CPU into textures after they are created. Without these keys they stay zero: holes in the ground and the wrong materials
-tex_flush_upload	on
-tex_dirty_upload	on
+# As Tears of the Kingdom: the terrain's height, blend and hole maps are written by the CPU into textures after they are created. Without tex_dirty_upload they stay zero: holes in the ground and the wrong materials
 # dispatch_overlap: off since 2026-11-15 (the default). Upstream orders the game's dispatches by its barriers (nvn_mtl.m dispatch_enc_cs) and keeps a dispatch that reaches no range
 # fully ordered; the fork's key (on here before: kokiri-deck GPU p50 15.63 -> 14.76 ms, docked, M4 Pro) stays for A/B, as DM_NVN_DISPATCH_OVERLAP=1

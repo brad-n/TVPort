@@ -17,15 +17,16 @@ static int checks, failed;
 #define CHECK(c, msg) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", msg, __LINE__); } } while (0)
 static uint64_t entry(id<MTLBuffer> b, int i) { return ((const uint64_t *)((const uint8_t *)b.contents + DMSH_POOL_HEAD))[i]; }
 static uint64_t dummy(id<MTLBuffer> b) { return entry(b, (int)*(const uint32_t *)b.contents); }
-static id<MTLBuffer> table(int dtt) {   // the float table of type dtt at base 0, in a submission of its own
+static id<MTLBuffer> table_dpf(int dtt, int dpf) {   // the table of type dtt and class dpf at base 0, in a submission of its own
     mtl_sub_begin();
     __unsafe_unretained id<MTLBuffer> b = nil;
-    os_unfair_lock_lock(&g_rmu); pool_gpu(0, dtt, NVN_DPF_FLOAT, 0, &b); os_unfair_lock_unlock(&g_rmu);
+    os_unfair_lock_lock(&g_rmu); pool_gpu(0, dtt, dpf, 0, &b); os_unfair_lock_unlock(&g_rmu);
     id<MTLBuffer> held = b;
     CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "the submission completed");
     CHECK(!mtl_last_commit_error(), "the submission has no GPU error");
     return held;
 }
+static id<MTLBuffer> table(int dtt) { return table_dpf(dtt, NVN_DPF_FLOAT); }
 // A shader's read of ID i through a table of type dtt: the bit in that table's section of the bitmap (the address a table's head holds)
 static void read_mark(int i, int dtt) { pool_seen_gpu(); atomic_fetch_or((_Atomic uint32_t *)g_seen_buf.contents + seen_sec(dtt) * POOL_SEEN_WORDS + i / 32, 1u << (i % 32)); }
 static unsigned layers_of(const tex_t *t) { return t->d.target == NVN_TEXTURE_TARGET_2D_ARRAY || t->d.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY ? t->d.depth : t->d.target == NVN_TEXTURE_TARGET_CUBEMAP ? 6 : 1; }
@@ -66,6 +67,149 @@ static int reads(id<MTLBuffer> tab, int want, int i, unsigned layer, uint8_t v) 
 }
 static id<MTLTexture> palt(int i, int tt) { int k = pool_lk(tt); return k < 0 ? nil : (__bridge id<MTLTexture>)g_treg[i].palt[k]; }   // the view a table of type tt holds for ID i
 static uint64_t prid(int i, int tt) { int k = pool_lk(tt); return k < 0 ? 0 : g_treg[i].palt_rid[k]; }
+static void check_query_table(void) {
+    tex_t volume = {.d = {.target = NVN_TEXTURE_TARGET_3D, .width = 80, .height = 80, .depth = 56, .levels = 3}};
+    view_t view = {.set_levels = 1, .base_level = 1, .nlevels = 1};
+    mtl_reg_tex(901, &volume, &view);
+    os_unfair_lock_lock(&g_rmu);
+    id<MTLBuffer> before = tex_query_table(900);
+    CHECK(before == tex_query_table(900), "the same registration generation reuses its query table");
+    os_unfair_lock_unlock(&g_rmu);
+    const uint32_t *old = before.contents;
+    const uint32_t dims[] = {40, 40, 28, 1, 1, 7};
+    const uint32_t zero[DMSH_TEX_QUERY_WORDS] = {0};
+    CHECK(!memcmp(old + 1 + DMSH_TEX_QUERY_WORDS, dims, sizeof dims), "a volume view's metadata uses its base mip even without Metal storage");
+    CHECK(!memcmp(old + 1, zero, sizeof zero) && !memcmp(old + 1 + old[0] * DMSH_TEX_QUERY_WORDS, zero, sizeof zero),
+          "an unregistered ID and the out-of-range row are zero");
+    tex_t array = {.d = {.target = NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY, .width = 96, .height = 32, .depth = 6, .levels = 1, .samples = 4}, .L = {.layers = 6}};
+    view = (view_t){.set_layers = 1, .min_layer = 2, .nlayers = 3};
+    mtl_reg_tex(901, &array, &view);
+    os_unfair_lock_lock(&g_rmu);
+    id<MTLBuffer> after = tex_query_table(901);
+    os_unfair_lock_unlock(&g_rmu);
+    const uint32_t revised[] = {96, 32, 3, 1, 4, 3};
+    CHECK(before != after && !memcmp((const uint32_t *)after.contents + 1, revised, sizeof revised),
+          "another pool base reads the replacement's dimensions, selected layers and sample count");
+    CHECK(!memcmp(old + 1 + DMSH_TEX_QUERY_WORDS, dims, sizeof dims), "the old encoded table remains intact");
+    mtl_reg_tex(901, NULL, NULL);
+}
+static void check_sampled_buffer_table(pool_t *pool, size_t offset) {
+    const int tid = 29;
+    const MTLTextureType type = MTLTextureTypeTextureBuffer;
+    tex_t tex = {
+        .magic = MAGIC('T', 'E', 'X', 0), .serial = 990600,
+        .pool = pool, .off = offset, .mem = (uint8_t *)pool->mem + offset,
+        .d = {.target = NVN_TEXTURE_TARGET_BUFFER, .format = NVN_FORMAT_R32UI, .width = 36,
+              .height = 1, .depth = 1, .levels = 1, .samples = 1},
+    };
+    nvn_tex_layout(&tex.d, &tex.L);
+    mtl_tex_init(&tex);
+    mtl_reg_tex(tid, &tex, NULL);
+    id<MTLBuffer> live = table(type);
+    const uint32_t *head = live.contents;
+    const uint32_t *lead = (const uint32_t *)((const uint8_t *)head + head[DMSH_POOL_BIAS / 4]);
+    CHECK(lead[tid] == 1 && lead[10] == DMSH_POOL_BUFFER_ABSENT && lead[head[0]] == DMSH_POOL_BUFFER_ABSENT,
+          "only the buffer descriptor has a coordinate bias in the sampled buffer table");
+    CHECK(entry(live, tid) != dummy(live) && entry(live, 10) == dummy(live), "the native buffer and a 2D texture select different tables");
+    id<MTLTexture> view = (__bridge id<MTLTexture>)g_treg[tid].palt[4];
+    CHECK(view && view.pixelFormat == MTLPixelFormatR32Float && view.textureType == type,
+          "the buffer's integer bits are exposed through an R32Float view of the same storage");
+    mtl_reg_tex(tid, NULL, NULL);
+    id<MTLBuffer> removed = table(type);
+    CHECK(entry(removed, tid) == dummy(removed) && entry(live, tid) != dummy(live), "re-registration leaves snapshots already taken intact");
+    mtl_tex_release(&tex);
+
+    // Sub-32-bit integer buffer textures (R16UI = format 0x8, R8UI, R16I) have no bit-preserving float view in Metal:
+    // dm_pool_read_1d checks buffers (float), ubuffers (uint), sbuffers (int), then rows (2D), returning hardware-exact bits via as_type<float4> without touching the 2D table.
+    const int tid_u16 = 30, tid_u8 = 31, tid_i16 = 32;
+    size_t off_u16 = offset + 256, off_u8 = offset + 512, off_i16 = offset + 768;
+    uint16_t *p16 = (uint16_t *)((uint8_t *)pool->mem + off_u16); p16[0] = 0x1234; p16[5] = 0xbeef;
+    uint8_t *p8 = (uint8_t *)pool->mem + off_u8; p8[0] = 0x55; p8[3] = 0xab;
+    int16_t *pi16 = (int16_t *)((uint8_t *)pool->mem + off_i16); pi16[0] = 42; pi16[2] = -123;
+    tex_t tu16 = {.magic = MAGIC('T', 'E', 'X', 0), .serial = 990601, .pool = pool, .off = off_u16, .mem = (uint8_t *)pool->mem + off_u16,
+                  .d = {.target = NVN_TEXTURE_TARGET_BUFFER, .format = NVN_FORMAT_R16UI, .width = 16, .height = 1, .depth = 1, .levels = 1, .samples = 1}};
+    tex_t tu8  = {.magic = MAGIC('T', 'E', 'X', 0), .serial = 990602, .pool = pool, .off = off_u8, .mem = (uint8_t *)pool->mem + off_u8,
+                  .d = {.target = NVN_TEXTURE_TARGET_BUFFER, .format = NVN_FORMAT_R8UI, .width = 16, .height = 1, .depth = 1, .levels = 1, .samples = 1}};
+    tex_t ti16 = {.magic = MAGIC('T', 'E', 'X', 0), .serial = 990603, .pool = pool, .off = off_i16, .mem = (uint8_t *)pool->mem + off_i16,
+                  .d = {.target = NVN_TEXTURE_TARGET_BUFFER, .format = NVN_FORMAT_R16I, .width = 16, .height = 1, .depth = 1, .levels = 1, .samples = 1}};
+    nvn_tex_layout(&tu16.d, &tu16.L); mtl_tex_init(&tu16); mtl_reg_tex(tid_u16, &tu16, NULL);
+    nvn_tex_layout(&tu8.d, &tu8.L);   mtl_tex_init(&tu8);  mtl_reg_tex(tid_u8, &tu8, NULL);
+    nvn_tex_layout(&ti16.d, &ti16.L); mtl_tex_init(&ti16); mtl_reg_tex(tid_i16, &ti16, NULL);
+    unsigned tlog_before = g_pool_tlog_n;
+    id<MTLBuffer> rows2d = table_dpf(MTLTextureType2D, NVN_DPF_FLOAT);
+    id<MTLBuffer> fbufs  = table_dpf(type, NVN_DPF_FLOAT);
+    id<MTLBuffer> ubufs  = table_dpf(type, NVN_DPF_UINT);
+    id<MTLBuffer> sbufs  = table_dpf(type, NVN_DPF_SINT);
+    const uint32_t *fl = (const uint32_t *)((const uint8_t *)fbufs.contents + ((const uint32_t *)fbufs.contents)[DMSH_POOL_BIAS / 4]);
+    const uint32_t *ul = (const uint32_t *)((const uint8_t *)ubufs.contents + ((const uint32_t *)ubufs.contents)[DMSH_POOL_BIAS / 4]);
+    const uint32_t *sl = (const uint32_t *)((const uint8_t *)sbufs.contents + ((const uint32_t *)sbufs.contents)[DMSH_POOL_BIAS / 4]);
+    CHECK(fl[tid_u16] == DMSH_POOL_BUFFER_ABSENT && ul[tid_u16] != DMSH_POOL_BUFFER_ABSENT && sl[tid_u16] == DMSH_POOL_BUFFER_ABSENT,
+          "R16UI (format 0x8) lands exclusively in the uint sampled buffer table");
+    CHECK(fl[tid_u8] == DMSH_POOL_BUFFER_ABSENT && ul[tid_u8] != DMSH_POOL_BUFFER_ABSENT && sl[tid_u8] == DMSH_POOL_BUFFER_ABSENT,
+          "R8UI lands exclusively in the uint sampled buffer table");
+    CHECK(fl[tid_i16] == DMSH_POOL_BUFFER_ABSENT && ul[tid_i16] == DMSH_POOL_BUFFER_ABSENT && sl[tid_i16] != DMSH_POOL_BUFFER_ABSENT,
+          "R16I lands exclusively in the sint sampled buffer table");
+    // Execute dm_pool_read_1d on the GPU with the DMSH_POOL_ROW_WORDS=5 header and verify bit-exact zero/sign extension + 2D fallback
+    NSString *src = @"#include <metal_stdlib>\nusing namespace metal;\n"
+        "template<typename P> static inline uint dm_pool_mark(constant P* p, uint i) { if (p->seen) { device atomic_uint* w = reinterpret_cast<device atomic_uint*>(p->seen) + (i >> 5); uint b = 1u << (i & 31); if (!(*reinterpret_cast<device uint*>(w) & b)) atomic_fetch_or_explicit(w, b, memory_order_relaxed); } return i; }\n"
+        "struct Rows { uint n; ulong seen; array<texture2d<float>, 1> e; };\n"
+        "struct FBuf { uint n; uint bias; ulong seen; array<texture_buffer<float>, 1> e; };\n"
+        "struct UBuf { uint n; uint bias; ulong seen; array<texture_buffer<uint>, 1> e; };\n"
+        "struct SBuf { uint n; uint bias; ulong seen; array<texture_buffer<int>, 1> e; };\n"
+        "struct Pool { uint n; constant Rows* rows; constant FBuf* buffers; constant UBuf* ubuffers; constant SBuf* sbuffers; };\n"
+        "template<typename P> static inline auto dm_pool_read_1d(constant P* p, uint i, uint2 xy, uint lod) {\n"
+        "    constant auto* r = p->rows; using R = decltype((&r->e[0])[0].read(xy, lod));\n"
+        "    constant auto* b = p->buffers; uint lead = reinterpret_cast<constant uint*>(reinterpret_cast<constant uchar*>(b) + b->bias)[i];\n"
+        "    if (lead != uint(-1)) { uint c = xy.x | (xy.y << 14); return as_type<R>((&b->e[0])[dm_pool_mark(b, i)].read(c <= uint(-1) - lead ? c + lead : uint(-1))); }\n"
+        "    constant auto* ub = p->ubuffers; lead = reinterpret_cast<constant uint*>(reinterpret_cast<constant uchar*>(ub) + ub->bias)[i];\n"
+        "    if (lead != uint(-1)) { uint c = xy.x | (xy.y << 14); return as_type<R>((&ub->e[0])[dm_pool_mark(ub, i)].read(c <= uint(-1) - lead ? c + lead : uint(-1))); }\n"
+        "    constant auto* sb = p->sbuffers; lead = reinterpret_cast<constant uint*>(reinterpret_cast<constant uchar*>(sb) + sb->bias)[i];\n"
+        "    if (lead != uint(-1)) { uint c = xy.x | (xy.y << 14); return as_type<R>((&sb->e[0])[dm_pool_mark(sb, i)].read(c <= uint(-1) - lead ? c + lead : uint(-1))); }\n"
+        "    return (&r->e[0])[dm_pool_mark(r, i)].read(xy, lod);\n"
+        "}\n"
+        "kernel void k(constant Pool* p [[buffer(0)]], constant uint4* req [[buffer(1)]], device uint4* out [[buffer(2)]]) {\n"
+        "    for (uint k = 0; k < 4; k++) {\n"
+        "        uint i = min(req[k].x, p->n);\n"
+        "        out[k] = as_type<uint4>(dm_pool_read_1d(p, i, uint2(req[k].y, req[k].z), 0u));\n"
+        "    }\n"
+        "}\n";
+    NSError *err = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&err];
+    CHECK(lib != nil, "dm_pool_read_1d shader compiled");
+    id<MTLComputePipelineState> cps = lib ? [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"k"] error:&err] : nil;
+    CHECK(cps != nil, "dm_pool_read_1d pipeline created");
+    if (cps) {
+        uint32_t rn = *(const uint32_t *)rows2d.contents, bn = *(const uint32_t *)fbufs.contents, un = *(const uint32_t *)ubufs.contents, sn = *(const uint32_t *)sbufs.contents;
+        uint64_t hdr[DMSH_POOL_ROW_WORDS] = {MIN(MIN(rn, bn), MIN(un, sn)), rows2d.gpuAddress, fbufs.gpuAddress, ubufs.gpuAddress, sbufs.gpuAddress};
+        id<MTLBuffer> hb = [g_dev newBufferWithBytes:hdr length:sizeof hdr options:MTLResourceStorageModeShared];
+        uint32_t req[4][4] = {{(uint32_t)tid_u16, 5, 0, 0}, {(uint32_t)tid_u8, 3, 0, 0}, {(uint32_t)tid_i16, 2, 0, 0}, {11u, 0, 0, 0}};
+        id<MTLBuffer> rb = [g_dev newBufferWithBytes:req length:sizeof req options:MTLResourceStorageModeShared];
+        id<MTLBuffer> ob = [g_dev newBufferWithLength:sizeof req options:MTLResourceStorageModeShared];
+        memset(ob.contents, 0, sizeof req);
+        id<MTLCommandBuffer> cb = q_cb(); id<MTLComputeCommandEncoder> en = [cb computeCommandEncoder];
+        [en setComputePipelineState:cps];
+        [en setBuffer:hb offset:0 atIndex:0]; [en setBuffer:rb offset:0 atIndex:1]; [en setBuffer:ob offset:0 atIndex:2];
+        [en useResource:rows2d usage:MTLResourceUsageRead]; [en useResource:fbufs usage:MTLResourceUsageRead];
+        [en useResource:ubufs usage:MTLResourceUsageRead]; [en useResource:sbufs usage:MTLResourceUsageRead];
+        if (g_seen_buf) [en useResource:g_seen_buf usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        int tids[4] = {tid_u16, tid_u8, tid_i16, 11};
+        for (int k = 0; k < 4; k++) if (g_treg[tids[k]].view) [en useResource:(__bridge id<MTLTexture>)g_treg[tids[k]].view usage:MTLResourceUsageRead];
+        [en dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+        [en endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        CHECK(cb.status == MTLCommandBufferStatusCompleted, "dm_pool_read_1d GPU dispatch completed");
+        const uint32_t *out = ob.contents;
+        float f2d = 0; memcpy(&f2d, &out[12], 4);
+        CHECK(out[0] == 0x0000beefu, "dm_pool_read_1d reads R16UI (format 0x8) zero-extended via ubuffers");
+        CHECK(out[4] == 0x000000abu, "dm_pool_read_1d reads R8UI zero-extended via ubuffers");
+        CHECK((int32_t)out[8] == -123, "dm_pool_read_1d reads R16I sign-extended via sbuffers");
+        CHECK(fabsf(f2d - (float)0x30 / 255.0f) < 1e-3f, "dm_pool_read_1d falls through to 2D rows for a real 2D texture");
+    }
+    // Re-walk the 2D table after GPU marks and verify sub-32-bit buffer textures were marked on TextureBuffer (not 2D) -> zero [pool-type] logs
+    (void)table_dpf(MTLTextureType2D, NVN_DPF_FLOAT);
+    CHECK(g_pool_tlog_n == tlog_before && !pool_seen_t(tid_u16, MTLTextureType2D) && !pool_seen_t(tid_i16, MTLTextureType2D),
+          "dm_pool_read_1d marks sub-32-bit integer buffer textures on TextureBuffer, not 2D (no [pool-type] diagnostic)");
+    mtl_reg_tex(tid_u16, NULL, NULL); mtl_reg_tex(tid_u8, NULL, NULL); mtl_reg_tex(tid_i16, NULL, NULL);
+    mtl_tex_release(&tu16); mtl_tex_release(&tu8); mtl_tex_release(&ti16);
+}
 int main(void) { @autoreleasepool {
     mtl_init();
     enum { SLOT = 1 << 17, N = 9, LEN = N * SLOT };
@@ -115,10 +259,15 @@ int main(void) { @autoreleasepool {
     CHECK(entry(ca, 16) != dummy(ca) && reads(ca, CA, 16, 9, 0x80 + 72), "a cube array in a cube-array table: a cube array (cube 1, face 3)");
     CHECK(palt(16, C) && palt(16, CA) && entry(c, 16) == prid(16, C) && reads(c, C, 16, 2, 0x80 + 16), "a cube array read as a cube and as a cube array: the cube table's view of it stays");
 
-    // An ID first read through another type later: the existing table takes it in place at the next scan
+    // An ID first read through another type later: the next scan forks the table via copy-on-write and installs the view without mutating the old buffer
     read_mark(11, A);
-    mtl_sub_begin(); os_unfair_lock_lock(&g_rmu); pool_seen_scan(); os_unfair_lock_unlock(&g_rmu); CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "the submission completed");
-    CHECK(palt(11, A) && entry(a, 11) == prid(11, A) && reads(a, A, 11, 0, 0x30), "an ID newly read through the 2D-array table: its view goes into that table in place");
+    uint64_t pgen = g_psnap_gen;
+    mtl_sub_begin(); os_unfair_lock_lock(&g_rmu); pool_seen_scan();
+    id<MTLBuffer> a2 = nil; for (int k = 0; k < POOL_SNAPS; k++) if (g_psnap[k].buf && !g_psnap[k].samp && g_psnap[k].dtt == A && g_psnap[k].dpf == NVN_DPF_FLOAT && !g_psnap[k].base) a2 = g_psnap[k].buf;
+    os_unfair_lock_unlock(&g_rmu);
+    CHECK(entry(a, 11) == dummy(a) && a2 && a2 != a && g_psnap_gen > pgen, "the old 2D-array table buffer stays untouched while the scan forks a new one");
+    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "the submission completed");
+    CHECK(palt(11, A) && entry(a2, 11) == prid(11, A) && reads(a2, A, 11, 0, 0x30), "an ID newly read through the 2D-array table: its view goes into the new table");
 
     // The view is cached: asked again for the same texture, pool_fit makes no new one
     os_unfair_lock_lock(&g_rmu);
@@ -143,6 +292,8 @@ int main(void) { @autoreleasepool {
     CHECK(!palt(10, A) && !prid(10, A) && !pool_seen_t(10, A) && !pool_seen_t(10, D2), "an emptied ID drops its view and its read marks");
     id<MTLBuffer> a3 = table(A);
     CHECK(entry(a3, 10) == dummy(a3), "and its table entry is the dummy");
+    check_query_table();
+    check_sampled_buffer_table(&p, LEN - 4096 + 4);
     for (int n = 0; n < N; n++) mtl_reg_tex(10 + n, NULL, NULL);
     for (int n = 0; n < N; n++) mtl_tex_release(&t[n]);
     mtl_pool_del(mem); mtl_drain(); munmap(mem, LEN);

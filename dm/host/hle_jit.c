@@ -143,19 +143,17 @@ static void jit_serve_load(const char *dir) {
     LOG("jit: serving %d requests from %s (image %#llx bytes, outputs %.1f MB): the plugin does not run", g_nreq, dir, (unsigned long long)g_img_size, g_out_len / 1048576.0);
 }
 static const jit_req *jit_find(const char *key) { for (int i = 0; i < g_nreq; i++) if (!strcmp(g_req[i].key, key)) return &g_req[i]; return NULL; }
-// The image at the layout's base: the Mac maps jit.img read + execute, iOS remaps the executable's signed __TEXT,__dm<tag>_jit pages there (as loader.c remaps the modules)
+// The image at the layout's base: the Mac maps jit.img read + execute, iOS remaps the game image's signed __TEXT,__dm<tag>_jit pages there (as loader.c remaps the modules)
 #if TARGET_OS_IPHONE
 #include <mach/mach.h>
-#include <mach-o/getsect.h>
-#include <mach-o/ldsyms.h>
 #endif
 static void jit_map_image(uint8_t *at, const char *dir) {
     if (!g_img_size) return;
 #if TARGET_OS_IPHONE
     (void)dir; unsigned long z = 0; char sn[17]; const char *tg = getenv("DM_EMBED_TAG");   // an app of several programs tags each one's sections (gen_embed.py --tag)
     snprintf(sn, sizeof sn, "__dm%s_jit", tg ? tg : "");
-    const uint8_t *sec = getsectiondata(&_mh_execute_header, "__TEXT", sn, &z);
-    if (!sec || z < g_img_size || ((uintptr_t)sec & 0x3fff)) die("jit: the image is not in the executable (__TEXT,%s), or smaller than jit.tsv says", sn);
+    const uint8_t *sec = getsectiondata(dm_game_image_header(), "__TEXT", sn, &z);
+    if (!sec || z < g_img_size || ((uintptr_t)sec & 0x3fff)) die("jit: the image is not in the game image (__TEXT,%s), or smaller than jit.tsv says", sn);
     vm_address_t a = (vm_address_t)at; vm_prot_t cur = 0, max = 0;
     if (vm_remap(mach_task_self(), &a, g_img_size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)sec, FALSE, &cur, &max, VM_INHERIT_NONE) != KERN_SUCCESS || a != (vm_address_t)at || !(cur & VM_PROT_EXECUTE))
         die("jit: cannot remap the image to %p", at);
@@ -170,11 +168,33 @@ static void jit_map_image(uint8_t *at, const char *dir) {
     sys_icache_invalidate(at, g_img_size);
 #endif
 }   // pre: a module's patch area in front of its base (patch_off < 0)
+static void hex_enc(char *out, const uint8_t *in, size_t n) {
+    static const char h[] = "0123456789abcdef";
+    for (size_t i = 0; i < n; i++) { out[2 * i] = h[in[i] >> 4]; out[2 * i + 1] = h[in[i] & 15]; }
+    out[2 * n] = 0;
+}
+// Every GenerateCode call in a capture session appends its (offset, size) span to spans_<rx>.tsv, even when <key>.jit already exists on disk from an earlier session:
+// dm/tools/jit_capture.py needs every session's code-memory layout to relocate references from later requests into earlier ones (e.g. boot code skipped on play session 2+).
+static void jit_capture_span(jit_env *e, uint64_t cmd, size_t data_size, const uint8_t md[32], const uint8_t d32[32], const uint8_t ish[32], const jit_range *o0) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    char p[1100], mdh[65], rawh[65], ishh[65];
+    snprintf(p, sizeof p, "%s/spans_%llx.tsv", jit_capture_dir(), (unsigned long long)e->rx);
+    hex_enc(mdh, md, 32); hex_enc(rawh, d32, 32); hex_enc(ishh, ish, 32);
+    pthread_mutex_lock(&mu);
+    FILE *f = fopen(p, "a");
+    if (f) {
+        fprintf(f, "%llx\t%llu\t%zu\t%s\t%s\t%s\t%llx\t%llx\n",
+                (unsigned long long)e->rx, (unsigned long long)cmd, data_size, mdh, rawh, ishh, (unsigned long long)o0->offset, (unsigned long long)o0->size);
+        fclose(f);
+    }
+    pthread_mutex_unlock(&mu);
+}
 static void jit_capture(jit_env *e, uint64_t cmd, const void *in, size_t in_size, const jit_range *c0_in, const uint8_t d32[32], size_t data_size, const void *out, size_t out_size,
                         int ret, const jit_range *o0, const jit_range *o1) {
     uint8_t ish[32]; in_sha(in, in_size, ish);
     char key[33]; jit_key(key, cmd, c0_in, in, in_size, d32, data_size, ish);
     uint8_t md[32]; data_mask(md, c0_in, in, in_size, d32, data_size);
+    jit_capture_span(e, cmd, data_size, md, d32, ish, o0);
     char p[1024], t[1100]; snprintf(p, sizeof p, "%s/%s.jit", jit_capture_dir(), key);
     if (access(p, F_OK) == 0) return;
     jit_region r[g_nmod + 3]; uint32_t nr = 0;
@@ -197,7 +217,10 @@ static void jit_capture(jit_env *e, uint64_t cmd, const void *in, size_t in_size
     static int n; if (n++ < 64) LOG("jit capture: command %llu → %s (%llu bytes of code)", (unsigned long long)cmd, key, (unsigned long long)o0->size);
 }
 
-HLE_FORCE("_ZN2nn3jit10InitializeEv", "connects to the jit service; the host runs the plugin itself", void, h_jit_Initialize, void) { LOG("init takeover: jit::Initialize (no-op)"); }
+HLE_FORCE("_ZN2nn3jit10InitializeEv", "connects to the jit service; the host runs the plugin itself", Result, h_jit_Initialize, void) {
+    LOG("init takeover: jit::Initialize (in-process service)");
+    return 0;
+}
 HLE_FORCE("_ZN2nn3jit8FinalizeEv", "Initialize opened no session", void, h_jit_Finalize, void) { }
 
 // Create, Destroy, Control and GenerateCode run the game's JIT plugin, the game's own code: on the caller's stack (hle.h HLE_FORCE_DIRECT)

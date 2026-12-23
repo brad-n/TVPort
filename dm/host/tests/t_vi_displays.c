@@ -9,6 +9,9 @@ double mtl_presented_time(uint64_t n) { (void)n; return 0; }
 void mtl_present_layer(uint32_t w, uint32_t h) { (void)w; (void)h; }
 uint64_t guest_ns(void) { return 0; }
 uint64_t now_ns(void) { return 0; }
+int mtl_hdr_vi(uint16_t *peak) { *peak = 0; return 0; }
+int mtl_hdr_requested(void) { return 0; }
+int nvn_vsync_hz(void) { return 60; }
 int dm_sdk_ounce(void) { return 0; }
 static int g_op = 1;
 int dm_opmode(void) { return g_op; }

@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         NSArray *rows = @[   // launcher.json rows as dm/games/settings.py writes them (Ocarina of Time's, abridged)
             @{@"env": @"DM_RENDER_SCALE", @"kind": @"range", @"section": @"Game", @"label": @"Render scale", @"note": @"", @"default": @"1.0", @"min": @0.5, @"max": @1.0, @"step": @0.05},
-            @{@"env": @"DM_ANISO", @"kind": @"choice", @"section": @"Game", @"label": @"Anisotropic filtering", @"note": @"", @"default": @"0", @"options": @[@[@"0", @"Auto"], @[@"4", @"4x"], @[@"16", @"16x"]]},
+            @{@"env": @"DM_NVN_ANISO", @"kind": @"choice", @"section": @"Game", @"label": @"Anisotropic filtering", @"note": @"", @"default": @"0", @"options": @[@[@"0", @"Auto"], @[@"4", @"4x"], @[@"16", @"16x"]]},
             @{@"env": @"DM_OPMODE", @"kind": @"choice", @"section": @"Game", @"label": @"Console mode", @"note": @"", @"default": @"1", @"options": @[@[@"1", @"Docked"], @[@"0", @"Handheld"]]},
             @{@"env": @"DM_FOLIAGE", @"kind": @"toggle", @"section": @"Game options", @"label": @"Grass and ground cover", @"note": @"", @"default": @"on", @"on": @"on", @"off": @"off"},
             @{@"env": @"DM_METAL_HUD", @"kind": @"toggle", @"section": @"Performance", @"label": @"Performance HUD", @"note": @"", @"default": @"0", @"on": @"1", @"off": @"0"},
@@ -43,15 +43,15 @@ int main(int argc, char **argv) {
         TVEnvGet get = ^NSString *(NSString *k) { return env[k]; };
         TVEnvSet set = ^(NSString *k, NSString *v) { env[k] = v; };
         TVLog log = ^(NSString *line) { [lines addObject:line]; };
-        NSData *saved = json(@{@"DM_RENDER_SCALE": @"0.50", @"DM_FOLIAGE": @"off", @"DM_ANISO": @"8", @"DM_OPMODE": @"1", @"DM_NVN_SKIP_MESH": @"1", @"DM_METAL_HUD": @"1"});
+        NSData *saved = json(@{@"DM_RENDER_SCALE": @"0.50", @"DM_FOLIAGE": @"off", @"DM_NVN_ANISO": @"8", @"DM_OPMODE": @"1", @"DM_NVN_SKIP_MESH": @"1", @"DM_METAL_HUD": @"1"});
         NSArray *applied = tv_options_apply(saved, rows, [NSSet setWithObject:@"DM_OPMODE"], get, set, log);
         if (![applied isEqual:(@[@"DM_FOLIAGE", @"DM_RENDER_SCALE"])]) return 10;                    // name order
         if (![env[@"DM_RENDER_SCALE"] isEqualToString:@"0.50"] || ![env[@"DM_FOLIAGE"] isEqualToString:@"off"]) return 11;
         if (![env[@"DM_OPMODE"] isEqualToString:@"0"] || ![env[@"DM_METAL_HUD"] isEqualToString:@"0"]) return 12;   // the launch environment and the env file win
-        if (env[@"DM_NVN_SKIP_MESH"] || env[@"DM_ANISO"]) return 13;                                   // not a row of this game (a diagnostic switch); a value the row does not offer
+        if (env[@"DM_NVN_SKIP_MESH"] || env[@"DM_NVN_ANISO"]) return 13;                                   // not a row of this game (a diagnostic switch); a value the row does not offer
         NSString *all = [lines componentsJoinedByString:@"\n"];
         for (NSString *want in @[@"boot: SwitchTV option DM_FOLIAGE=off", @"DM_OPMODE=1 not applied: kept at 0 (the launch environment)", @"DM_METAL_HUD=1 not applied: kept at 0 (the player's env.txt)",
-                                 @"DM_NVN_SKIP_MESH skipped: not a setting of this game", @"DM_ANISO=8 skipped: not a value this game offers", @"boot: SwitchTV options: 2 applied, 2 kept, 2 skipped"])
+                                 @"DM_NVN_SKIP_MESH skipped: not a setting of this game", @"DM_NVN_ANISO=8 skipped: not a value this game offers", @"boot: SwitchTV options: 2 applied, 2 kept, 2 skipped"])
             if ([all rangeOfString:want].location == NSNotFound) { fprintf(stderr, "missing log line: %s\n%s\n", want.UTF8String, all.UTF8String); return 14; }
 
         // nothing saved, or a broken item: nothing set, and the log says which
@@ -81,15 +81,15 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         NSString *dir = @(argv[1]), *player = [dir stringByAppendingPathComponent:@"env.txt"], *bundle = [dir stringByAppendingPathComponent:@"dm-env.txt"];
         [@"DM_FOLIAGE=on\n# a hand edit\nDM_BC_MAX_DIM=128\n" writeToFile:player atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        [@"# Written by TVPort\nDM_OPMODE=0\nDM_BC_MAX_DIM=256\nDM_RENDER_SCALE=0.5\nDM_ANISO=8\n" writeToFile:bundle atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"# Written by TVPort\nDM_OPMODE=0\nDM_BC_MAX_DIM=256\nDM_RENDER_SCALE=0.5\nDM_NVN_ANISO=8\n" writeToFile:bundle atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSArray *rows = @[
             @{@"env": @"DM_FOLIAGE", @"kind": @"toggle", @"default": @"on", @"on": @"on", @"off": @"off"},
             @{@"env": @"DM_OPMODE", @"kind": @"choice", @"default": @"1", @"options": @[@[@"1", @"Docked"], @[@"0", @"Handheld"]]},
-            @{@"env": @"DM_ANISO", @"kind": @"choice", @"default": @"0", @"options": @[@[@"0", @"Auto"], @[@"8", @"8x"], @[@"16", @"16x"]]},
+            @{@"env": @"DM_NVN_ANISO", @"kind": @"choice", @"default": @"0", @"options": @[@[@"0", @"Auto"], @[@"8", @"8x"], @[@"16", @"16x"]]},
             @{@"env": @"DM_RENDER_SCALE", @"kind": @"range", @"default": @"1.0", @"min": @0.5, @"max": @1.0, @"step": @0.05}];
-        NSData *saved = [NSJSONSerialization dataWithJSONObject:@{@"DM_FOLIAGE": @"off", @"DM_OPMODE": @"1", @"DM_ANISO": @"16"} options:0 error:nil];
-        setenv("DM_ANISO", "4", 1);   // the launch environment
-        NSMutableArray<NSString *> *from_file = [NSMutableArray array], *from_launch = [@[@"DM_ANISO"] mutableCopy], *from_player = [NSMutableArray array], *from_switchtv = [NSMutableArray array];
+        NSData *saved = [NSJSONSerialization dataWithJSONObject:@{@"DM_FOLIAGE": @"off", @"DM_OPMODE": @"1", @"DM_NVN_ANISO": @"16"} options:0 error:nil];
+        setenv("DM_NVN_ANISO", "4", 1);   // the launch environment
+        NSMutableArray<NSString *> *from_file = [NSMutableArray array], *from_launch = [@[@"DM_NVN_ANISO"] mutableCopy], *from_player = [NSMutableArray array], *from_switchtv = [NSMutableArray array];
         NSString *(^winner)(NSString *) = ^NSString *(NSString *k) { return dm_env_source(k, from_launch, from_player, from_switchtv); };
         dm_env_file_apply(player, "env.txt", from_player, nil, winner);
         [from_file addObjectsFromArray:from_player];
@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
         dm_env_file_apply(bundle, "dm/env.txt", from_file, nil, winner);
         if (!is("DM_OPMODE", "1")) return 1;          // SwitchTV's choice beats the bundle's dm/env.txt (TVPort's build choice)
         if (!is("DM_FOLIAGE", "on")) return 2;        // the player's env.txt beats SwitchTV's choice
-        if (!is("DM_ANISO", "4")) return 3;           // the launch environment beats them all
+        if (!is("DM_NVN_ANISO", "4")) return 3;           // the launch environment beats them all
         if (!is("DM_BC_MAX_DIM", "128")) return 4;    // the player's env.txt beats the bundle's
         if (!is("DM_RENDER_SCALE", "0.5")) return 5;  // the bundle's fills what nothing else set
         if (![from_switchtv isEqual:@[@"DM_OPMODE"]] || ![from_file isEqual:(@[@"DM_FOLIAGE", @"DM_BC_MAX_DIM", @"DM_RENDER_SCALE"])]) return 6;   // DM_ENV_FILE_KEYS: what the env files set
@@ -119,11 +119,11 @@ class TvOptionsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, f"order check {result.returncode} failed: {result.stderr}")
             for line in ("boot: env DM_FOLIAGE=on (env.txt)",
                          "SwitchTV option DM_FOLIAGE=off not applied: kept at on (the player's env.txt)",
-                         "SwitchTV option DM_ANISO=16 not applied: kept at 4 (the launch environment)",
+                         "SwitchTV option DM_NVN_ANISO=16 not applied: kept at 4 (the launch environment)",
                          "boot: SwitchTV option DM_OPMODE=1",
                          "boot: env DM_OPMODE=0 (dm/env.txt) not applied: DM_OPMODE=1 from SwitchTV's choice wins",
                          "boot: env DM_BC_MAX_DIM=256 (dm/env.txt) not applied: DM_BC_MAX_DIM=128 from the player's env.txt wins",
-                         "boot: env DM_ANISO=8 (dm/env.txt) not applied: DM_ANISO=4 from the launch environment wins",
+                         "boot: env DM_NVN_ANISO=8 (dm/env.txt) not applied: DM_NVN_ANISO=4 from the launch environment wins",
                          "boot: env DM_RENDER_SCALE=0.5 (dm/env.txt)"):
                 self.assertIn(line, result.stderr)   # the log names the source that won each key
 
@@ -138,7 +138,7 @@ class TvOptionsTests(unittest.TestCase):
 
     def test_boot_applies_them_on_tvos_between_the_players_env_file_and_the_bundles(self):
         main = (IOS / "Sources/main.m").read_text()
-        boot = main[main.index("static int boot_env(void) {"):main.index("static NSString *program_env(void) {", main.index("static int boot_env(void) {"))]
+        boot = main[main.index("static bool boot_switches("):main.index("static NSString *program_env(void) {", main.index("static int boot_env(void) {"))]   # boot_env and the boot_switches it calls
         call = re.search(r"#if TARGET_OS_TV\s*\[from_switchtv addObjectsFromArray:tv_apply_switchtv_options\(\[NSSet setWithArray:from_launch\]\)\];[^\n]*\n\s*#endif", boot)
         self.assertIsNotNone(call, "boot_env calls tv_apply_switchtv_options() on tvOS only")
         player = boot.index('dm_env_file_apply([doc stringByAppendingPathComponent:@"env.txt"], "env.txt", from_player')
@@ -148,7 +148,7 @@ class TvOptionsTests(unittest.TestCase):
         self.assertLess(call.end(), bundle)                                # then the bundle's dm/env.txt
         self.assertLess(bundle, boot.index('setenv("DM_ENV_FILE_KEYS"'))   # DM_ENV_FILE_KEYS and DM_ENV_LAUNCH_KEYS list both files' keys and the launch's
         self.assertIn("dm_env_source(k, from_launch, from_player, from_switchtv)", boot)   # the log's sources, as the order check above runs them
-        for after in ("dm_diag_start(", "front_hud_env();", 'getenv("DM_LANG")', "program_env();", "dm_host_preload_start("):   # the host's first reads of the environment come after
+        for after in ("front_hud_env();", 'getenv("DM_LANG")', "program_env();", "dm_host_preload_start("):   # the host's first reads of the environment come after
             self.assertGreater(boot.index(after), bundle)
 
     def test_the_format_and_group_match_switchtv(self):

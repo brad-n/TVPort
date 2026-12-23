@@ -156,7 +156,7 @@ def zstd_table_frame(fs, stored, like):
 
 class NvnTexdesc(ctypes.Structure):   # nvn_texdesc, dm/gfx/nvn/nvn_tex.h
     _fields_ = [('target', ctypes.c_int), ('format', ctypes.c_int), ('flags', ctypes.c_int), ('samples', ctypes.c_int), ('width', ctypes.c_uint32), ('height', ctypes.c_uint32),
-                ('depth', ctypes.c_uint32), ('levels', ctypes.c_uint32), ('stride', ctypes.c_uint32), ('pkg_layout', ctypes.c_int)]
+                ('depth', ctypes.c_uint32), ('levels', ctypes.c_uint32), ('stride', ctypes.c_uint32), ('pkg_layout', ctypes.c_uint16), ('gob_order', ctypes.c_uint16)]   # gob_order: the order inside a GOB (0 the Switch's, 1 the Switch 2's)
 
 
 def astc_skip_levels(L, desc, cap):
@@ -227,7 +227,7 @@ def sarc_ranges(d):
 # ---- the walker: strip and check share the container dispatch and the texture plan -----------------------------------------------------------------------------------------------
 class Walker:
     def __init__(self, lib, native, block, max_dim, pack, dicts, bc1_block=None, fmt_blocks=None, gob=0, native_cap=True):
-        self.L, self.N = B.lib_open(lib, gob), native_open(native)   # gob: the GOB order the runtime reads this game's storage in (bntx_astc.gob_switch2)
+        self.L, self.N, self.gob = B.lib_open(lib, gob), native_open(native), int(gob or 0)   # gob: the GOB order the runtime reads this game's storage in (bntx_astc.gob_switch2)
         self.block, self.max_dim, self.pack, self.dicts = block, max_dim, pack, dicts
         self.native_cap = native_cap     # --native-astc-cap: zero the native ASTC levels above the cap (plan_native)
         self.bc1_block = bc1_block or block
@@ -268,7 +268,7 @@ class Walker:
         n = L.dm_texture_planes(target, nvn, t['w'], t['h'], depth, mips, pkg, B.addr(d) + start, size, blk, alt, None, 0, out, cap, self.max_dim)
         if n < 0: return ('skip', 'layout_failed', 0)
         skip = L.dm_skip_levels(target, nvn, t['w'], t['h'], depth, mips, self.max_dim)
-        desc = NvnTexdesc(target, nvn, 0, 0, t['w'], t['h'], depth, mips, 0, pkg)
+        desc = NvnTexdesc(target, nvn, 0, 0, t['w'], t['h'], depth, mips, 0, pkg, self.gob)
         mods, small = [], 0
         self.meta = {}
         for i in range(n):
@@ -301,7 +301,7 @@ class Walker:
         w, h, mips = t['w'], t['h'], t['mips']
         if mips < 2 or w == 0 or h == 0 or not t['offs'] or w > 16384 or h > 16384: return None
         L = self.L
-        skip = astc_skip_levels(L, NvnTexdesc(target, nvn, 0, 0, w, h, depth, mips, 0, 0), self.max_dim)
+        skip = astc_skip_levels(L, NvnTexdesc(target, nvn, 0, 0, w, h, depth, mips, 0, 0, self.gob), self.max_dim)
         if not skip: return None
         pkg = (t['layout'] & 0xff) + 1
         start, size = t['start'], t['size']

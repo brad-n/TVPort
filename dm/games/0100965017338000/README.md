@@ -1,6 +1,6 @@
 # Super Mario Party Jamboree (`0100965017338000`)
 
-Update 2.3.0 (`v458752`), SDK 17.5.9. NintendoWare Bezel Engine 2.9 on NVN, by NDcube. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`; the boards, minigames and modes are 139 NROs (`nro/NX_Release/*.nro`, registered by one NRR) that the game loads with `ro::LoadModule`. No `patches.py`: the standard rewriter covers `main`, `sdk` and every NRO.
+Update 2.3.0 (`v458752`, standalone Switch 1) and `v0` (`2.3.0`, Switch 2 Edition cartridge Program 0, `main=a48358d0…`), SDK 17.5.9. NintendoWare Bezel Engine 2.9 on NVN, by NDcube. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`; the boards, minigames and modes are 139 NROs (`nro/NX_Release/*.nro`, registered by one NRR; 140 in the Switch 2 Edition's Program 0) that the game loads with `ro::LoadModule`. No `patches.py`: the standard rewriter covers `main`, `sdk` and every NRO. On Switch 2 Edition inputs, `programs 1=0400965017338001` packs [Jamboree TV](../0400965017338001/README.md) (`0400965017338001`) into the same app while standalone Switch 1 inputs remain single-program.
 
 On the Mac (headless, docked): from a fresh save the opening movie with sound, the title, the player count and character setup, the Party Plaza with Toad's tour, the island map, and Mario Party on Mega Wiggler's Tree Party with CPU opponents: the turn-order roll, the dice block, moving on the board, the item shop, the 4-player minigame Snag the Flags (rules, practice and the match), its results, the save and turn 2. 60 fps on the board (frame time p99 about 18 ms), no crash, no `[RED]` line beyond those below. A shorter test than usual, at the user's request: one board, one minigame. Not tested on the iPhone: no IPA was built.
 
@@ -47,6 +47,8 @@ On the Mac (headless, docked): from a fresh save the opening movie with sound, t
 
 General changes first needed here; each applies to every game:
 
+- **[Repeated scans for integer uses of vertex inputs](../../../docs/reference/shaders.md#repeated-scans-for-integer-uses-of-vertex-inputs)** (resolved). The Mac shader stage for 2.3.0 fell from 743.6 to 523.3 s with an empty nxnative shader cache (M5, 10 workers, two runs per version on `b8b5b5f32`, opposite orders). All 66,087 Metal libraries matched byte for byte.
+- **Steam overlay presentation on macOS:** [Steam overlay on a Metal 4 present](../../../docs/reference/rendering.md#steam-overlay-on-a-metal-4-present). Verified on the base application through a derived profile, not the registered 2.3.0 build.
 - **Bezel Engine 2.9 archives** (`bea_members` reads inline entries): [Bezel Engine 2.9 archives keep their entries inline](../../../docs/reference/shaders.md#bezel-engine-29-archives-keep-their-entries-inline).
 - **Native-texture `GetOutputBuffer` returns the output index**, and a release of an index the client does not hold changes nothing (`hle_movie.c`): [`GetOutputBuffer` returns the output index in native-texture mode](../../../docs/reference/movies.md#getoutputbuffer-returns-the-output-index-in-native-texture-mode).
 - **The base instance of indirect draws from Metal** (`dmsh_entry.py` `vs_base_instance`): [The base instance of indirect draws comes from Metal](../../../docs/reference/shaders.md#the-base-instance-of-indirect-draws-comes-from-metal).
@@ -56,5 +58,5 @@ General changes first needed here; each applies to every game:
 
 - **Current (2026-11-05):** the translator deletes 6 bindless accesses in 3 shaders (3 pixel; texture2D 6), whose results read 0: `061eb3acaed2678b` `99e839ad6339f567` `d9bc8141191909f2`. The cause is not traced, and whether a route reaches them is not known. [Losses a shader build reports](../../../docs/reference/shaders.md#losses-a-shader-build-reports).
 - Only one board and one minigame were played; the other boards, modes (Koopathlon, Bowser Kaboom Squad, Rhythm Kitchen, …) and most minigame NROs were not loaded. Motion minigames were turned off at the prompt.
-- Only the 2.3.0 build (`v458752`) is registered.
+- Only the 2.3.0 Switch 1 update (`v458752`) and the Switch 2 Edition cartridge Program 0 (`v0`, `2.3.0`) builds are registered.
 - iPhone: not built, not installed, not tested.

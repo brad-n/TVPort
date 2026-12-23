@@ -16,7 +16,7 @@ uint64_t now_ns(void) { return bp_now(); }
 static int cases, failed;
 #define EXPECT(n,w,v) do { int a=(w), b=(v); cases++; printf("%s expected %d -> got %d %s\n",n,a,b,a==b?"PASS":"FAIL"); failed+=a!=b; } while (0)
 
-static int resident(const void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
+static int resident(const void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
 static void *pool_mem(size_t n) { void *m = NULL; if (posix_memalign(&m, getpagesize(), n)) abort(); memset(m, 0, n); return m; }
 // One submission: copy 16 bytes from src to dst, with the command memory in cmd_mem
 static void copy_sub(void *cmd_mem, const uint8_t *src, uint8_t *dst) {

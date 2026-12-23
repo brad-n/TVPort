@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -44,7 +45,7 @@ TEXTURE_CAPS = (0, 1024, 512, 256)
 UPSCALER_ENV = {'game': None, 'metalfx': 'metalfx', 'off': 'bilinear'}   # --upscaler to DM_UPSCALER; the game's own leaves it unset
 
 
-ANISO_CHOICES = (0, 2, 4, 8, 16)   # DM_ANISO: 0 is the game's own anisotropic filtering, a number the least the game's smoothly filtered samplers get
+ANISO_CHOICES = (0, 2, 4, 8, 16)   # DM_NVN_ANISO: 0 is the game's own anisotropic filtering, a number the least the game's smoothly filtered samplers get
 
 
 def res_scale_arg(text: str) -> float:
@@ -832,7 +833,7 @@ def write_env(game: Game, mode: str, texture_cap: int, players: str = '', render
     if res_scale != 1.0:   # every scaled render target at that many times the game's size (nvn_rscale.inc); a game whose shaders lack the rescale code logs [res-scale] off
         lines.append(f'DM_RES_SCALE={res_scale:g}')
     if aniso:   # at least that much anisotropic filtering on the game's mipmapped linear samplers (nvn_mtl.m aniso_for); 0 is the game's own
-        lines.append(f'DM_ANISO={aniso}')
+        lines.append(f'DM_NVN_ANISO={aniso}')
     if UPSCALER_ENV.get(upscaler):   # the game's upscaler network drawn with MetalFX, or off for plain bilinear scaling (DM_UPSCALER); unset is the game's own
         lines.append(f'DM_UPSCALER={UPSCALER_ENV[upscaler]}')
     if fps_target:   # the profile's fps_target replaced (30 or 60): the frame step's cap, or the engine limit the host sets (hle_fpslock.c)
@@ -958,7 +959,7 @@ def profile_signature(game: Game) -> str:
     """The game's own profile in the engine (dm/games/<title id>/game.tsv and pso_manifest.tsv): what the rewriter and the shader step read besides the code patches."""
     title_id = getattr(game, 'title_id', '')
     folder = REPO / 'dm/games' / title_id
-    parts = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in ('game.tsv', 'pso_manifest.tsv') if title_id and (folder / name).is_file()}
+    parts = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in ('game.tsv', 'pso_manifest.tsv', 'pso_manifest.tsv.gz') if title_id and (folder / name).is_file()}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -1023,6 +1024,8 @@ def prepare_game(game: Game, keys: Optional[Path], team: str, python: str, args=
     for path in dict.fromkeys(item['path'] for item in game.addons):
         command += ['--extra-package', path]
     if game.build_parent != game.folder:
+        # build_ipa_from_nsp.py wants the root to exist (a drive that is not connected must not be made on the startup disk): make only this source's subfolder, inside a storage folder that is there
+        if game.build_parent.parent.is_dir(): game.build_parent.mkdir(exist_ok=True)
         command += ['--build-root', game.build_parent]
     if team:
         command += ['--team-id', team]
@@ -1094,7 +1097,7 @@ def prewarm_pipelines(game: Game, project: Path, args, python: str) -> None:
     stage('Building the pipelines for the Apple TV')
     gen = project / 'Gen/dm'
     stream([python, REPO / 'scripts/tv_prewarm.py', '--game', game.title_id, '--work', game.build, '--msl', getattr(args, 'shader_trim_dir', None) or game.shaders,
-            '--manifest', gen / 'pso_manifest.tsv', '--shader-map', gen / 'shader_map.tsv', '--bundle', bundle, '--gpu', gpus], env=profile_env(game), cwd=REPO)
+            '--manifest', plain_manifest(gen), '--shader-map', gen / 'shader_map.tsv', '--bundle', bundle, '--gpu', gpus], env=profile_env(game), cwd=REPO)
 
 
 def merged_rows(*texts: str) -> list:
@@ -1115,9 +1118,19 @@ def remember_shaders(game: Game, device: str, bundle: str) -> None:
             saved.write_text('\n'.join(rows) + '\n')
 
 
+def plain_manifest(folder: Path) -> Path:
+    """The prewarm list of an app's Gen/dm as plain text. The engine ships it compressed (pso_manifest.tsv.gz) and the app reads that one first, so it is replaced: the saved shaders are added
+    to the text, and scripts/tv_prewarm.py reads it."""
+    plain, packed = folder / 'pso_manifest.tsv', folder / 'pso_manifest.tsv.gz'
+    if packed.is_file():
+        plain.write_bytes(gzip.decompress(packed.read_bytes()))
+        packed.unlink()
+    return plain
+
+
 def bundle_shaders(game: Game, project: Path) -> None:
     """Puts the saved list into the app's own prewarm list, which the app reads next to the one on the TV."""
-    saved, manifest = game.build / SHADER_LIST, project / 'Gen/dm/pso_manifest.tsv'
+    saved, manifest = game.build / SHADER_LIST, plain_manifest(project / 'Gen/dm')
     if saved.is_file() and manifest.is_file():
         known = manifest.read_text()
         rows = merged_rows(saved.read_text())
@@ -1278,7 +1291,7 @@ def trim_inputs(game: Game) -> Optional[dict]:
         profile = REPO / 'dm/games' / game.title_id
     if not (profile / 'shader_map.tsv').is_file():
         return None
-    lists = [path for path in (game.build / SHADER_LIST, profile / 'pso_manifest.tsv', profile / 'shader_seen.tsv') if path.is_file()]
+    lists = [path for path in (game.build / SHADER_LIST, profile / 'pso_manifest.tsv.gz', profile / 'pso_manifest.tsv', profile / 'shader_seen.tsv') if path.is_file()]
     return {'lib': lib, 'map': profile / 'shader_map.tsv', 'lists': lists}
 
 
@@ -2117,7 +2130,7 @@ def main() -> int:
     build.add_argument('--mode', choices=('handheld', 'docked'), default='handheld')
     build.add_argument('--texture-cap', type=int, choices=TEXTURE_CAPS, default=512)
     build.add_argument('--render-scale', type=render_scale_arg, default=1.0)
-    build.add_argument('--aniso', type=int, choices=ANISO_CHOICES, default=0)   # DM_ANISO: anisotropic filtering, at least that much; 0 is the game's own
+    build.add_argument('--aniso', type=int, choices=ANISO_CHOICES, default=0)   # DM_NVN_ANISO: anisotropic filtering, at least that much; 0 is the game's own
     build.add_argument('--res-scale', type=res_scale_arg, default=1.0)   # DM_RES_SCALE: the engine-wide resolution scale, for a game whose shaders have the rescale code
     build.add_argument('--no-thermal-cap', action='store_true')
     build.add_argument('--upscaler', choices=tuple(UPSCALER_ENV), default='game')   # game: the game's own; metalfx: MetalFX spatial scaler; off: bilinear, the most GPU headroom

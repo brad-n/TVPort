@@ -6,16 +6,16 @@ Update 16.0.2 (v2228224, Sunbreak included) over the base game, SDK 11.4.3. Capc
 
 | Setting | Where | Why |
 |---|---|---|
-| `fps_target 60` | [`game.tsv`](game.tsv), `hle_fpslock.c` (`main` build `c9a3dd77…`) | the host raises RE Engine's frame limit from 30 to 60; see [Frame rate](#frame-rate) |
+| `fps_target 60` | [`game.tsv`](game.tsv), `dm/tools/fps_target.py` | the rewriter locates RE Engine's frame limit structurally and the host raises it from 30 to 60; see [Frame rate](#frame-rate) |
 | `present_interval display` | `game.tsv` | the game still asks for present interval 2; display mode ignores it. Both keys are needed for 60 |
-| `tex_flush_upload on`, `tex_dirty_upload on` | `game.tsv` | RE Engine fills small textures from the CPU in place (the menu cursor's 8 × 8 BC1 texture: 32 bytes written into a CPU-visible pool, no packaged layout, no `WriteTexels`); without them the cursor highlight composited black on black and the menus looked frozen |
+| `tex_dirty_upload on` | `game.tsv` | RE Engine fills small textures from the CPU in place (the menu cursor's 8 × 8 BC1 texture: 32 bytes written into a CPU-visible pool, no packaged layout, no `WriteTexels`); without it the cursor highlight composited black on black and the menus looked frozen |
 | `mem_used 0x14800000` (328 MB) | `game.tsv` | the loaded modules take 0x13fa4000 (`main` alone 314 MB of text + ro + data), so `SetHeapSize(pool − 64 MB − bss)` (0xc9000000) failed at boot (`[mem] SetHeapSize … + modules … > app pool`). With 328 MB the heap is 2.88 GB |
 | 4 GB layout: `mem_reserve 0x100000000`, `mem_alias 0x10000000`, `mem_stack 0x10000000`, `app_pool 0xCD500000` | `game.tsv` | the NPDM declares no system resource, so there is no virtual address memory: 256 MB alias, 256 MB stacks, 3.25 GB heap region |
 | `pad_layout full` | `game.tsv` | a 3D action game: the camera on the right stick, the item bar on the D-pad |
 
 ## Frame rate
 
-- **Current:** the frame loop (`main+0x6b106c8`) sleeps until `[obj+0x430] / [obj+0x434]` sixtieths of a second have passed (`[+0x430]` = 60) and steps the game by the time that really passed (+0x41c), so a higher limit runs the game faster in frames at the same speed. The game sets the limit, a float at `[main+0x1295b3f0]+0x434` (the pointer is a global in `main`'s bss), to 30 after boot and asks for present interval 2. The host writes the profile's `fps_target` there (`hle_fpslock.c`, the address from masagrator's FPSLocker config for this build, FPSLocker-Warehouse `patches/0100B04011742000/C9A3DD7702075ECD.yaml`), and `present_interval display` ignores the interval.
+- **Current:** the frame loop (`main+0x6b106c8`) sleeps until `[obj+0x430] / [obj+0x434]` sixtieths of a second have passed (`[+0x430]` = 60) and steps the game by the time that really passed (+0x41c), so a higher limit runs the game faster in frames at the same speed. The game sets the limit (`via.Application.MaxFps`, a float at `[main+0x1295b3f0]+0x434` in `16.0.2` and `[main+0xe51cb48]+0x434` in `1.0.0`) to 30 after boot and asks for present interval 2. `dm/tools/fps_target.py` locates that pointer and field structurally (`FPS_TARGET_PTR`, `FPS_TARGET_FIELD`, `FPS_TARGET_F32`) for the host (`hle_fpslock.c`) to write `fps_target`, and `present_interval display` ignores the interval.
 - `DM_FPS_TARGET=30` (`Documents/env.txt` on the iPhone) gives back 30 and saves power. The Mac `DM_KEYS` routes below count frames at 30, so run them with it.
 - The spin-wait search takes 166 loops in `main` (90 before its store rule; 72 of the new ones are one inlined countdown, `ldr w9,[x21,#0x24]; subs w9,w9,#1; b.ge; str w22,[x21,#0x24]; ldr; cbz`, whose reset makes the next pass leave). The game runs alike on the Mac with both rewrites from a fresh save (180 s headless from the boot each, the same host: 60 fps, frame p95 about 17.5 ms, the same red lines, no hang). Rewriting `main` takes 342 s of CPU (507 s before the x18 scan decoded in blocks) ([development.md, Power](../../../docs/development.md#power)).
 
@@ -65,13 +65,13 @@ Game-specific findings. The general host changes they led to are listed under [F
 
 - The base game is a cartridge dump: the card header's magic `HEAD` sits at 0x100, and its root HFS0 holds the `update`, `logo`, `normal` and `secure` partitions; the game's NCAs are in `secure` (the 7 GB program NCA, control, legal information, HTML manual and the meta NCA), with their key in the key area, so there is no ticket ([01](../../../docs/agents/01-extract.md#nsp--nca--exefs--romfs)).
 - Everything sits in KPKA PAK archives: `re_chunk_000.pak` plus `re_chunk_000.pak.patch_001.pak` … `patch_016` (19.6 GB in all; KPKA v4, zstd / deflate entries, file names only as murmur hashes), later patch PAKs overriding earlier ones by path hash ([01](../../../docs/agents/01-extract.md#compressed-romfs-content)). `romfs_marker` is `re_chunk_000.pak.patch_001.pak`.
-- Shaders: 63,111 in 2,685 SDF files (30,233 vertex, 21,475 pixel, 11,271 compute, 53 geometry, 33 hull, 46 domain) and 102,345 vertex / pixel pairs, in 5 s with 12 jobs (`shader_split.py` `kpka_jobs` / `sdf_shaders`); an SDF entry's stages are one program; control sections 0x880 bytes, compute code without a header ([SDF definitions in RE Engine PAKs](../../../docs/reference/shaders.md#sdf-definitions-in-re-engine-paks)).
+- Shaders: 63,111 in 2,685 SDF files (30,233 vertex, 21,475 pixel, 11,271 compute, 53 geometry, 33 hull, 46 domain) and 102,345 vertex / pixel pairs, in 5 s with 12 jobs (`kpka.py`); an SDF entry's stages are one program; control sections 0x880 bytes, compute code without a header ([SDF definitions in RE Engine PAKs](../../../docs/reference/shaders.md#sdf-definitions-in-re-engine-paks)).
 
 ## Rewriter
 
 - `main` has 125 MB of text: with the patch area 32 MB before the base, sites near the end of the text were more than 128 MB away (`B()` range assertion, then `patch area of … bytes does not fit in the … before the base`). The patch area now goes right before the base (`BIG_TEXT`); the first pass tries a 2.6 MB gap, and since the patch area is larger (3.6 MB, 34,322 sites) the rewriter runs itself again with exactly that size (`DM_PATCH_FRONT`).
 - **Resolved: `KeyError` at `site_br` for a `br x18` byte jump table** (`main+0x6b346d0`): the function held a trap word (`0xe7ffdefe`, `main+0x6b34540`) before the table, where capstone stopped. Function disassembly now goes on after undecodable words (`disasm_fn`).
-- Halfword jump tables padded only to their largest entry (`half_count`, found on Animal Crossing: New Horizons) changed 1 to 6 tables in this `main`.
+- Halfword jump tables padded only to their largest entry (found on Animal Crossing: New Horizons) changed 1 to 6 tables in this `main`.
 
 ## Mac routes
 

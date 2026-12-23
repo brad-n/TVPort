@@ -21,6 +21,12 @@ namespace Ryujinx.Graphics.Shader
         // nxnative: a buffer image's index in the offset table (TranslationFlags.MetalBufferImageBias), -1 for any other
         public readonly int BufferBias;
 
+        // nxnative: true when every access through this non-pooled fallback array is proven to read only c[2] table slots < 32
+        public readonly bool C2SlotArray;
+
+        // nxnative: true when at least one non-query instruction (sample/fetch/image op) gave this binding an accurate type
+        public readonly bool AccurateType;
+
         public TextureDescriptor(
             int set,
             int binding,
@@ -31,7 +37,9 @@ namespace Ryujinx.Graphics.Shader
             int arrayLength,
             bool separate,
             TextureUsageFlags flags,
-            int bufferBias = -1)
+            int bufferBias = -1,
+            bool c2SlotArray = false,
+            bool accurateType = false)
         {
             Set = set;
             Binding = binding;
@@ -43,6 +51,8 @@ namespace Ryujinx.Graphics.Shader
             Separate = separate;
             Flags = flags;
             BufferBias = bufferBias;
+            C2SlotArray = c2SlotArray;
+            AccurateType = accurateType;
         }
     }
 }

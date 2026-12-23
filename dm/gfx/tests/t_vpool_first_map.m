@@ -48,9 +48,17 @@ int main(void) { @autoreleasepool {
     pool_t vb; vpool_init(&vb);
     NVNbufferAddress ab = h_nvnMemoryPoolGetBufferAddress((const NVNmemoryPool *)&vb);
     CHECK("address noted", vb.vp && vb.vp->taken);
+    NvShader *raw = [NvShader new]; raw->rf.ngptr = 1; raw->rf.gptr[0].reg = 0;
+    S.ssbo[0][0] = (p_bind_buf){.addr = ab, .size = 8};
+    CHECK("raw pointer source is an unmapped sparse page", !nvn_host_readable(ab, 8));
+    gmem_discover(raw, 0);   // the old direct memcpy here faults on the reservation's PROT_NONE page
     CHECK("map addressed pool", map_whole(&vb));
     CHECK("addressed pool sparse", vb.vmode == 2 && vb.vp && (NVNbufferAddress)vb.mem == ab);
     CHECK("its address reads the physical pages", !memcmp((const void *)ab, g_phys_mem, POOL_SZ));
+    S.ssbo[0][0].addr = ab + POOL_SZ - 4;
+    CHECK("raw pointer source crosses the mapped run's end", !nvn_host_readable(S.ssbo[0][0].addr, 8));
+    gmem_discover(raw, 0);
+    memset(&S.ssbo[0][0], 0, sizeof S.ssbo[0][0]);
 
     // A texture made first: its storage pointer stays valid
     pool_t vc; vpool_init(&vc);
@@ -63,6 +71,20 @@ int main(void) { @autoreleasepool {
     CHECK("map pool with a texture", map_whole(&vc));
     CHECK("pool with a texture sparse", vc.vmode == 2 && vc.mem + 0x1000 == tmem);
     CHECK("texture storage reads the physical pages", !memcmp(tmem, g_phys_mem + 0x1000, 32 * 32 * 4));
+
+    // Ordinary render targets at the same virtual offset share storage across resolutions.
+    NVNtexture targets[2] = {0};
+    h_nvnTextureBuilderSetFlags(&tb, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+    h_nvnTextureBuilderSetStorage(&tb, (NVNmemoryPool *)&vc, 0x8000);
+    h_nvnTextureBuilderSetDepth(&tb, 1);
+    for (unsigned i = 0; i < 2; i++) {
+        h_nvnTextureBuilderSetWidth(&tb, 32 << i);
+        CHECK("render target initialize", h_nvnTextureInitialize(&targets[i], &tb));
+    }
+    id<MTLTexture> small = tex_mtl((const tex_t *)&targets[0]);
+    id<MTLTexture> large = tex_mtl((const tex_t *)&targets[1]);
+    CHECK("ordinary virtual targets share a family heap", small.heap && small.heap == large.heap);
+    for (unsigned i = 0; i < 2; i++) h_nvnTextureFinalize(&targets[i]);
 
     // A buffer made first (BufferInitialize notes it through pool_mark_addressed)
     pool_t vd; vpool_init(&vd);
@@ -88,6 +110,20 @@ int main(void) { @autoreleasepool {
     os_unfair_lock_unlock(&g_rmu);
     CHECK("sampler ID 4095 an empty slot, not red", s_oob == nil && g_stat_samp_oob == 1);
     CHECK("unregistered sampler ID 300 inside the pool red", s_in == nil && g_red_once[12] == 1 && g_stat_samp_oob == 1);
+
+    // Full-capacity pools (GOD EATER 3: 1048576 textures, 4096 samplers) still bind the all-ones sentinel 0xFFFFFFFF
+    // (tid 0xFFFFF, sid 0xFFF) to unused slots without registering them: treat unregistered all-ones IDs as empty, not red.
+    mtl_set_tex_pool_n(1 << 20);
+    mtl_set_samp_pool_n(4096);
+    os_unfair_lock_lock(&g_rmu);
+    void *t_sent = tex_by_id_ref(0xfffff);
+    int red10_after_sent = g_red_once[10];
+    void *t_in = tex_by_id_ref(300);
+    id<MTLSamplerState> s_sent = samp_by_id(4095);
+    os_unfair_lock_unlock(&g_rmu);
+    CHECK("all-ones texture ID 1048575 in full pool empty, not red", t_sent == NULL && g_stat_tex_oob == 1 && red10_after_sent == 0);
+    CHECK("unregistered texture ID 300 in full pool red", t_in == NULL && g_red_once[10] == 1);
+    CHECK("all-ones sampler ID 4095 in full pool empty, not red", s_sent == nil && g_stat_samp_oob == 2 && g_red_once[12] == 1);
 
     h_nvnTextureFinalize(&tx);
     h_nvnMemoryPoolFinalize((NVNmemoryPool *)&vd); h_nvnMemoryPoolFinalize((NVNmemoryPool *)&vc);

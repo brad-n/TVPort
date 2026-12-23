@@ -34,7 +34,7 @@ static void emit(unsigned op, const void *p, size_t n) {
 static NVNqueue queue; static void *vertices;
 static void submit(void) { static uint64_t list; list = ctl_e(CTL_CHUNK, commands, used) | CTL_LAST; NVNcommandHandle hd = (NVNcommandHandle)&list;
     P(nvnQueueSubmitCommands)(&queue, 1, &hd); P(nvnQueueFinish)(&queue); used = 0; }
-static pool_t gpu_pool = {.flags = NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED}, cpu_pool = {.flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
+static pool_t gpu_pool = {.flags = NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS | NVN_MEMORY_POOL_FLAGS_GPU_CACHED}, host_pool = {.flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
 static tex_t desc(uint64_t ser, const pool_t *pool, int fmt, uint32_t w, uint32_t h, int flags) {
     tex_t t = {.magic = MAGIC('T','E','X',0), .serial = ser, .pool = pool};
     t.d = (nvn_texdesc){.target = NVN_TEXTURE_TARGET_2D, .format = fmt, .width = w, .height = h, .depth = 1, .levels = 1, .samples = 1, .flags = flags};
@@ -110,7 +110,7 @@ int main(void) { @autoreleasepool {
         {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_IMAGE, 128, 72, &gpu_pool, 128, "a shader-writable one keeps its size"},
         {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE, 128, 128, &gpu_pool, 128, "a square one (a shadow map, an atlas) keeps its size"},
         {NVN_FORMAT_RGBA_DXT1, NVN_TEXTURE_FLAGS_COMPRESSIBLE, 128, 72, &gpu_pool, 128, "a compressed one keeps its size"},
-        {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE, 128, 72, &cpu_pool, 128, "one in a pool the CPU reads keeps its size"},
+        {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE, 128, 72, &host_pool, 128, "one in a pool the CPU reads keeps its size"},
         {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE, 32, 18, &gpu_pool, 32, "one under 64 pixels keeps its size"},
         {NVN_FORMAT_RGBA8, NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_DISPLAY, 1280, 720, &gpu_pool, 1280, "a window texture keeps its size"},
     };
@@ -132,7 +132,7 @@ int main(void) { @autoreleasepool {
     mtl_queue_activate(((queue_t *)&queue)->serial);
     g_rs_screen_w = 1920; g_rs_screen_h = 1080;
     tex_t col = desc(997100, &gpu_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE), src = desc(997101, &gpu_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE),
-          low = desc(997102, &cpu_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE), blk = desc(997103, &gpu_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+          low = desc(997102, &host_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE), blk = desc(997103, &gpu_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
     id<MTLTexture> colt = make(&col), srct = make(&src), lowt = make(&low), blkt = make(&blk);
     CHECK(colt.width == 256 && srct.width == 256 && lowt.width == 128 && blkt.height == 144, "the test's targets: three scaled, one at the game's size");
     CHECK(rs_of(colt, &col) == 2.0f && rs_of(lowt, &low) == 1.0f, "rs_of tells the scaled ones");
@@ -176,7 +176,7 @@ int main(void) { @autoreleasepool {
         if (hit) in &= p[0] == 40 && p[1] == 50 && p[2] == 60; else out &= p[2] == 9; }
     CHECK(ok && in && out, "a buffer-to-texture copy into a scaled target fills its scaled region and nothing else");
     // 5. a mixed pass
-    tex_t dep = desc(997104, &gpu_pool, NVN_FORMAT_DEPTH32F, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE), low2 = desc(997105, &cpu_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+    tex_t dep = desc(997104, &gpu_pool, NVN_FORMAT_DEPTH32F, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE), low2 = desc(997105, &host_pool, NVN_FORMAT_RGBA8, 128, 72, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
     id<MTLTexture> dept = make(&dep), low2t = make(&low2);
     CHECK(dept.width == 256 && low2t.width == 128, "a scaled depth buffer, a colour target of the game's size");
     fill(dept, ^(int x, int y, uint8_t *p) { (void)y; float v = x < 128 ? 0.25f : 0.75f; memcpy(p, &v, 4); });

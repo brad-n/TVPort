@@ -2,6 +2,9 @@ name: DuoHarness
 options:
   deploymentTarget:
     iOS: "26.0"
+settings:
+  base:
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64   # host headers (hle.h) are ARM64-only
 targets:
   DuoHarness:
     type: application
@@ -10,6 +13,7 @@ targets:
       - path: Sources
       - path: ../../Sources/DmHostingController.swift
       - path: ../../Sources/GameMenu.swift
+      - path: ../../Sources/PrewarmUpload.swift
       - path: ../../Sources/LauncherSettings.swift
       - path: ../../Sources/DmGamepad.m
       - path: ../../Sources/front_ios.m
@@ -22,6 +26,9 @@ targets:
       - sdk: QuartzCore.framework
       - sdk: Metal.framework
       - sdk: AVFAudio.framework
+      - sdk: Photos.framework
+      - sdk: ImageIO.framework
+      - sdk: UniformTypeIdentifiers.framework
     info:
       path: Info.plist
       properties:

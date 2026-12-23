@@ -66,7 +66,7 @@ static void settle(void) { tick(2); dispatch_sync(g_feedback_q, ^{}); defer_drai
 // Unused long enough: RR_MS of wall time, then RR_IDLE submissions and the scans after them
 static void idle(void) { usleep((RR_MS + 150) * 1000); tick(RR_IDLE + 2 * RR_EVERY); settle(); }
 // The texture the sharing table holds for t's storage, by address: no reference is taken (a test that held one would keep a retired texture and its heap)
-static uintptr_t shared_tex(const tex_t *t) { alias_key k = tex_alias_key(t); void *o; @autoreleasepool { pthread_mutex_lock(&g_smu); o = (__bridge void *)own_alias_get_locked(&k); pthread_mutex_unlock(&g_smu); } return (uintptr_t)o; }   // own pool: the owner's id return is autoreleased, which would keep the texture past its retirement
+static uintptr_t shared_tex(const tex_t *t) { alias_key k = tex_alias_key(t); void *o; @autoreleasepool { os_unfair_lock_lock(&g_smu); o = (__bridge void *)own_alias_get_locked(&k); os_unfair_lock_unlock(&g_smu); } return (uintptr_t)o; }   // own pool: the owner's id return is autoreleased, which would keep the texture past its retirement
 static int serial_has(const tex_t *t) { return serial_get(t->serial) != nil; }
 static int live(const tex_t *t) { return shared_tex(t) && serial_has(t); }
 static int read_px(tex_t *t, uint8_t *out) {   // RGBA8
@@ -210,7 +210,7 @@ int main(int argc, char **argv) { @autoreleasepool {
         draw_all(&H1); draw_all(&H2); idle();
         CHECK(!live(&H1), "H1, covered and unused, is retired");
         usleep(300 * 1000); draw_all(&H1);   // the game comes back to it 0.3 s later
-        alias_key hk = tex_alias_key(&H1); pthread_mutex_lock(&g_smu); uint64_t pause = (uint64_t)(uintptr_t)nvn_hm_get(&g_rr_hold, &hk); pthread_mutex_unlock(&g_smu);
+        alias_key hk = tex_alias_key(&H1); os_unfair_lock_lock(&g_smu); uint64_t pause = (uint64_t)(uintptr_t)nvn_hm_get(&g_rr_hold, &hk); os_unfair_lock_unlock(&g_smu);
         uint64_t hold = pause ? MIN(2 * (pause - 1 + RR_MS), (uint64_t)RR_HOLD_MS) : 0;
         CHECK(pause > 300 && hold >= 2 * (300 + RR_MS), "the pause it came back after is kept: it is held at least twice that plus RR_MS");
         draw_all(&H2); idle();   // covered again and unused for RR_MS and more, within the hold

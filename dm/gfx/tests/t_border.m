@@ -96,7 +96,7 @@ static void specialization_cases(void) {
         id<MTLFunction> f = deferred == 2 ? geo_mesh_entry(lib, @"probe") : deferred ? fn_spec(lib, @"probe", cv, &error) : fn_lib_spec(lib, @"probe", cv, &error);
         CHECK(f != nil, "original specialization exists (%d)", deferred); if (!f) continue;
         id<MTLFunction> off = fn_dev_b(f, 1);   // the variant is no function object of its own (fn_off): a descriptor and a device function beside f's
-        CHECK(fn_off(f) && fn4_of_b(f, 1) != fn4_of(f) && fn4_of_b(f, 1) == fn4_of_b(f, 1) && fn4_of_b(f, 0) == fn4_of(f), "border specialization has a descriptor of its own, cached (%d)", deferred);
+        CHECK(fn_off(f, FN_OFF_BORDER) && fn4_of_b(f, 1) != fn4_of(f) && fn4_of_b(f, 1) == fn4_of_b(f, 1) && fn4_of_b(f, 0) == fn4_of(f), "border specialization has a descriptor of its own, cached (%d)", deferred);
         CHECK(off && off != fn_dev(f) && off == fn_dev_b(f, 1) && fn_dev_b(f, 0) == fn_dev(f), "its device function is distinct and cached (%d)", deferred);
         MTL4SpecializedFunctionDescriptor *pre = (MTL4SpecializedFunctionDescriptor *)pre_fn(lib, @"probe");
         id<MTLFunction> warm = fn_lib_spec(lib, @"probe", pre.constantValues, &error);
@@ -112,6 +112,124 @@ static void specialization_cases(void) {
             [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)]; [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
             CHECK(cb.status == MTLCommandBufferStatusCompleted, "specialization GPU work completed");
             CHECK(*(uint32_t *)out.contents == (variant == 2 ? 13u : prior + (variant == 0)), "prior constant and border match variant %d (%d)", variant, deferred);
+        }
+    }
+    // dm_border_off beside dm_bz_fc and dm_rop_fc (dynamic defaults, FN_OFF_BORDER matching pre_fn, and exact specialized uint words).
+    // A function with dm_bz_fc/dm_rop_fc alone has no FN_OFF_BORDER variant (falls back to fn4_of, matching pre_fn).
+    for (int has_border = 1; has_border >= 0; has_border--) {
+        NSString *src = has_border
+            ? [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
+                "constant bool dm_border_off [[function_constant(%u)]];\n"
+                "constant uint dm_bz_fc [[function_constant(%u)]];\nconstant uint dm_rop_fc [[function_constant(%u)]];\n"
+                "kernel void probe_bb(device uint *out [[buffer(0)]]) {\n"
+                "  uint b = (!is_function_constant_defined(dm_border_off) || !dm_border_off) ? 1u : 0u;\n"
+                "  uint bz = (is_function_constant_defined(dm_bz_fc) && !(dm_bz_fc & %#xu)) ? dm_bz_fc : 0xfeu;\n"
+                "  uint rp = (is_function_constant_defined(dm_rop_fc) && !(dm_rop_fc & %#xu)) ? dm_rop_fc : 0xffu;\n"
+                "  out[0] = b | (bz << 4u) | (rp << 12u);\n}\n",
+                (unsigned)DMSH_BORDER_FC, (unsigned)DMSH_BLEND_ZERO_FC, (unsigned)DMSH_BLEND_ROUND_FC, (unsigned)DMSH_BLEND_FC_DYNAMIC, (unsigned)DMSH_BLEND_FC_DYNAMIC]
+            : [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
+                "constant uint dm_bz_fc [[function_constant(%u)]];\nconstant uint dm_rop_fc [[function_constant(%u)]];\n"
+                "kernel void probe_b0(device uint *out [[buffer(0)]]) {\n"
+                "  uint bz = (is_function_constant_defined(dm_bz_fc) && !(dm_bz_fc & %#xu)) ? dm_bz_fc : 0xfeu;\n"
+                "  uint rp = (is_function_constant_defined(dm_rop_fc) && !(dm_rop_fc & %#xu)) ? dm_rop_fc : 0xffu;\n"
+                "  out[0] = (bz << 4u) | (rp << 12u);\n}\n",
+                (unsigned)DMSH_BLEND_ZERO_FC, (unsigned)DMSH_BLEND_ROUND_FC, (unsigned)DMSH_BLEND_FC_DYNAMIC, (unsigned)DMSH_BLEND_FC_DYNAMIC];
+        NSString *name = has_border ? @"probe_bb" : @"probe_b0";
+        NSError *error = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&error];
+        CHECK(lib != nil, "blend/border fixture compiles (%d): %s", has_border, error.localizedDescription.UTF8String);
+        if (!lib) continue;
+        id<MTLFunction> f = fn_load(lib, name, &error);
+        CHECK(f != nil, "fn_load dynamic blend/ROP specialization exists (%d)", has_border); if (!f) continue;
+        if (!has_border) CHECK(fn_off(f, FN_OFF_BORDER) == nil && fn4_of_b(f, FN_OFF_BORDER) == fn4_of(f), "blend-only shader has no border-off variant");
+        MTL4SpecializedFunctionDescriptor *pre = (MTL4SpecializedFunctionDescriptor *)pre_fn(lib, name);
+        MTL4SpecializedFunctionDescriptor *rt = (MTL4SpecializedFunctionDescriptor *)fn4_of_b(f, FN_OFF_BORDER);
+        CHECK(pre && rt && [pre.constantValues isEqual:rt.constantValues], "pre_fn matches fn4_of_b(FN_OFF_BORDER) for dm_bz_fc/dm_rop_fc (%d)", has_border);
+        id<MTLFunction> warm = pre ? fn_lib_spec(lib, name, pre.constantValues, &error) : nil;
+        CHECK(warm != nil, "pre_fn specialization exists (%d)", has_border);
+        const struct { uint64_t off; uint32_t b, bz, rp; int is_warm; } cases[] = {
+            {0, (uint32_t)has_border, 0xfeu, 0xffu, 0},
+            {FN_OFF_BORDER, 0u, 0xfeu, 0xffu, 0},
+            {fn_off_blend(0, 0u, 0u), (uint32_t)has_border, 0u, 0u, 0},
+            {fn_off_blend(FN_OFF_BORDER, 0u, 0u), 0u, 0u, 0u, 0},
+            {fn_off_blend(FN_OFF_BORDER, 5u, 0x1050u), 0u, 5u, 0x1050u, 0},
+            {0, 0u, 0xfeu, 0xffu, 1},
+        };
+        for (size_t ci = 0; ci < sizeof cases / sizeof *cases; ci++) {
+            id<MTLFunction> fn = cases[ci].is_warm ? warm : fn_dev_b(f, cases[ci].off);
+            id<MTLFunction> dfn = cases[ci].is_warm ? (fn ? fn_dev(fn) : nil) : fn;
+            if (!dfn) continue;
+            id<MTLComputePipelineState> p = [g_dev newComputePipelineStateWithFunction:dfn error:&error];
+            CHECK(p != nil, "case %zu pipeline builds (%d): %s", ci, has_border, error.localizedDescription.UTF8String); if (!p) continue;
+            id<MTLBuffer> out = [g_dev newBufferWithLength:4 options:MTLResourceStorageModeShared];
+            CHECK(out != nil, "case %zu output buffer allocated (%d)", ci, has_border); if (!out) continue;
+            id<MTLCommandBuffer> cb = q_cb(); id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+            [e setComputePipelineState:p]; [e setBuffer:out offset:0 atIndex:0];
+            [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)]; [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+            CHECK(cb.status == MTLCommandBufferStatusCompleted, "case %zu GPU work completed (%d)", ci, has_border);
+            uint32_t want = cases[ci].b | (cases[ci].bz << 4u) | (cases[ci].rp << 12u);
+            CHECK(*(uint32_t *)out.contents == want, "case %zu (has_border=%d): got %#x, want %#x", ci, has_border, *(uint32_t *)out.contents, want);
+        }
+    }
+    // dm_sparse_off (DMSH_SPARSE_OFF_FC / FN_OFF_SPARSE): false in fn_load (fallback active), true in pre_fn and when FN_OFF_SPARSE is set (common non-sparse fast path matching offline archives).
+    {
+        NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
+            "constant bool dm_sparse_off [[function_constant(%u)]];\n"
+            "constant bool dm_sparse_live = !is_function_constant_defined(dm_sparse_off) || !dm_sparse_off;\n"
+            "kernel void probe_sp(device uint *out [[buffer(0)]]) { out[0] = dm_sparse_live ? 1u : 0u; }\n", (unsigned)DMSH_SPARSE_OFF_FC];
+        NSError *error = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&error];
+        CHECK(lib != nil, "sparse_off fixture compiles: %s", error.localizedDescription.UTF8String);
+        if (lib) {
+            id<MTLFunction> f = fn_load(lib, @"probe_sp", &error);
+            MTL4SpecializedFunctionDescriptor *pre = (MTL4SpecializedFunctionDescriptor *)pre_fn(lib, @"probe_sp");
+            MTL4SpecializedFunctionDescriptor *rt = (MTL4SpecializedFunctionDescriptor *)fn4_of_b(f, FN_OFF_BORDER | FN_OFF_SPARSE);
+            CHECK(pre && rt && [pre.constantValues isEqual:rt.constantValues], "pre_fn matches fn4_of_b(FN_OFF_BORDER | FN_OFF_SPARSE) for dm_sparse_off");
+            id<MTLFunction> warm = pre ? fn_lib_spec(lib, @"probe_sp", pre.constantValues, &error) : nil;
+            id<MTLFunction> fns[3] = { fn_dev_b(f, 0), fn_dev_b(f, FN_OFF_SPARSE), warm ? fn_dev(warm) : nil };
+            uint32_t wants[3] = { 1u, 0u, 0u };
+            for (int i = 0; i < 3; i++) {
+                CHECK(fns[i] != nil, "sparse_off variant %d exists", i);
+                if (!fns[i]) continue;
+                id<MTLComputePipelineState> p = [g_dev newComputePipelineStateWithFunction:fns[i] error:&error];
+                id<MTLBuffer> out = p ? [g_dev newBufferWithLength:4 options:MTLResourceStorageModeShared] : nil;
+                CHECK(p && out, "sparse_off variant %d builds", i);
+                if (!p || !out) continue;
+                id<MTLCommandBuffer> cb = q_cb(); id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                [e setComputePipelineState:p]; [e setBuffer:out offset:0 atIndex:0];
+                [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)]; [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+                CHECK(cb.status == MTLCommandBufferStatusCompleted && *(uint32_t *)out.contents == wants[i],
+                      "sparse_off variant %d: got %u, want %u", i, *(uint32_t *)out.contents, wants[i]);
+            }
+        }
+    }
+    // dm_sb_fits (DMSH_SB_FITS_FC / FN_OFF_SB): false in fn_load (checked), true in pre_fn and when FN_OFF_SB is set (matching offline archives).
+    {
+        NSString *src = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
+            "constant bool dm_sb_fits [[function_constant(%u)]];\n"
+            "constant bool dm_sb_fits_on = is_function_constant_defined(dm_sb_fits) && dm_sb_fits;\n"
+            "kernel void probe_sb(device uint *out [[buffer(0)]]) { out[0] = dm_sb_fits_on ? 1u : 0u; }\n", (unsigned)DMSH_SB_FITS_FC];
+        NSError *error = nil; id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&error];
+        CHECK(lib != nil, "sb_fits fixture compiles: %s", error.localizedDescription.UTF8String);
+        if (lib) {
+            id<MTLFunction> f = fn_load(lib, @"probe_sb", &error);
+            MTL4SpecializedFunctionDescriptor *pre = (MTL4SpecializedFunctionDescriptor *)pre_fn(lib, @"probe_sb");
+            MTL4SpecializedFunctionDescriptor *rt = (MTL4SpecializedFunctionDescriptor *)fn4_of_b(f, FN_OFF_BORDER | FN_OFF_SPARSE | FN_OFF_SB);
+            CHECK(pre && rt && [pre.constantValues isEqual:rt.constantValues], "pre_fn matches fn4_of_b(FN_OFF_BORDER | FN_OFF_SPARSE | FN_OFF_SB) for dm_sb_fits");
+            id<MTLFunction> warm = pre ? fn_lib_spec(lib, @"probe_sb", pre.constantValues, &error) : nil;
+            id<MTLFunction> fns[3] = { fn_dev_b(f, 0), fn_dev_b(f, FN_OFF_SB), warm ? fn_dev(warm) : nil };
+            uint32_t wants[3] = { 0u, 1u, 1u };
+            for (int i = 0; i < 3; i++) {
+                CHECK(fns[i] != nil, "sb_fits variant %d exists", i);
+                if (!fns[i]) continue;
+                id<MTLComputePipelineState> p = [g_dev newComputePipelineStateWithFunction:fns[i] error:&error];
+                id<MTLBuffer> out = p ? [g_dev newBufferWithLength:4 options:MTLResourceStorageModeShared] : nil;
+                CHECK(p && out, "sb_fits variant %d builds", i);
+                if (!p || !out) continue;
+                id<MTLCommandBuffer> cb = q_cb(); id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                [e setComputePipelineState:p]; [e setBuffer:out offset:0 atIndex:0];
+                [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)]; [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+                CHECK(cb.status == MTLCommandBufferStatusCompleted && *(uint32_t *)out.contents == wants[i],
+                      "sb_fits variant %d: got %u, want %u", i, *(uint32_t *)out.contents, wants[i]);
+            }
         }
     }
 }

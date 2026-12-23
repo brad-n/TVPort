@@ -17,13 +17,13 @@ static tex_t target(pool_t *pool, uint64_t serial, uint64_t off) {   // 640x360 
     t.d = (nvn_texdesc){.target = NVN_TEXTURE_TARGET_2D, .format = NVN_FORMAT_RGBA16F, .flags = NVN_TEXTURE_FLAGS_COMPRESSIBLE, .width = 640, .height = 360, .depth = 1, .levels = 1, .samples = 1};
     nvn_tex_layout(&t.d, &t.L); return t;
 }
-static int shared(id t) { pthread_mutex_lock(&g_smu); int r = t && own_shared_locked(t); pthread_mutex_unlock(&g_smu); return r; }
-static int resident(id o) { pthread_mutex_lock(&g_res_mu); int r = [g_res_objects containsObject:o]; pthread_mutex_unlock(&g_res_mu); return r; }
+static int shared(id t) { os_unfair_lock_lock(&g_smu); int r = t && own_shared_locked(t); os_unfair_lock_unlock(&g_smu); return r; }
+static int resident(id o) { os_unfair_lock_lock(&g_res_mu); int r = [g_res_objects containsObject:o]; os_unfair_lock_unlock(&g_res_mu); return r; }
 static unsigned waiting(void) { os_unfair_lock_lock(&g_rh_lk); unsigned n = g_rh_n; os_unfair_lock_unlock(&g_rh_lk); return n; }
 static void subs(int n) { for (int i = 0; i < n; i++) { mtl_sub_commit(); mtl_drain(); mtl_sub_begin(); } }
 static void settle(void) { mtl_sub_commit(); mtl_drain(); mtl_sub_begin(); mtl_sub_commit(); mtl_drain(); dispatch_sync(g_feedback_q, ^{}); defer_drain(); mtl_sub_begin(); }
 static alias_key key_of(const tex_t *t) { return tex_alias_key(t); }
-static void seen_at(const tex_t *t, uint64_t fence) { alias_key k = key_of(t); pthread_mutex_lock(&g_smu); own_alias_seen_set_locked(&k, fence); pthread_mutex_unlock(&g_smu); }
+static void seen_at(const tex_t *t, uint64_t fence) { alias_key k = key_of(t); os_unfair_lock_lock(&g_smu); own_alias_seen_set_locked(&k, fence); os_unfair_lock_unlock(&g_smu); }
 static void fill(id<MTLTexture> t, uint8_t v) {
     NSUInteger row = t.width * 8, bytes = row * t.height;
     id<MTLBuffer> b = [g_dev newBufferWithLength:bytes options:MTLResourceStorageModeShared]; memset(b.contents, v, bytes); res_add(b);
@@ -120,13 +120,13 @@ int main(void) { @autoreleasepool {
         id<MTLTexture> lt = [b newTextureWithDescriptor:d offset:0 bytesPerRow:256];
         CHECK(lt && lt.allocatedSize >= 8 * MB, "Metal reports the whole buffer as a texture over it's allocated size");
         CHECK(res_size(lt) == 0 && res_size(view) == 0 && res_size(b) == b.allocatedSize, "res_size counts the buffer, not the texture over it or a view");
-        pthread_mutex_lock(&g_res_mu); uint64_t r0 = g_res_bytes; pthread_mutex_unlock(&g_res_mu);
+        os_unfair_lock_lock(&g_res_mu); uint64_t r0 = g_res_bytes; os_unfair_lock_unlock(&g_res_mu);
         res_add(b); res_add(lt);
-        pthread_mutex_lock(&g_res_mu); uint64_t r1 = g_res_bytes; pthread_mutex_unlock(&g_res_mu);
+        os_unfair_lock_lock(&g_res_mu); uint64_t r1 = g_res_bytes; os_unfair_lock_unlock(&g_res_mu);
         CHECK(r1 - r0 == b.allocatedSize, "the residency count takes the buffer once");
         lg_dump();
         res_remove(lt); res_remove(b);
-        pthread_mutex_lock(&g_res_mu); uint64_t r2 = g_res_bytes; pthread_mutex_unlock(&g_res_mu);
+        os_unfair_lock_lock(&g_res_mu); uint64_t r2 = g_res_bytes; os_unfair_lock_unlock(&g_res_mu);
         CHECK(r2 == r0, "and gives it back once");
     }
     serial_del(96107); view = nil; mtl_tex_unpin(P.serial);

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # The iOS launcher's settings for one game, from settings.tsv (its header describes the columns): the rows whose condition holds for the game, with the game's defaults, as JSON.
 # build_ipa.sh writes it into the app as dm/launcher.json; Launcher.swift draws the screen from it (an app without the file starts the game at once).
-# Usage: settings.py <game id> <rewritten modules dir> <control.nacp> <out.json>   (DM_GAMES_DIR finds provisional profiles, as in game.py; build:<VAR> defaults come from the environment;
+# Usage: settings.py <game id> <rewritten modules dir> <control.nacp> <out.json> [other rewritten module dirs...]   (DM_GAMES_DIR finds provisional profiles, as in game.py; build:<VAR> defaults come from the environment;
 #   GFXAPI is the packer's graphics API, SETTINGS_PLATFORM the app's platform: ios (default) or mac, whose launcher is the Mac front end, SETTINGS_DEVICE the device class of presets.tsv (tv, phone or mac; default phone for ios, mac for mac), SETTINGS_MSL the NVN shader library b-<chain> packed with it)
 import json, os, re, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parent / 'tools'))
-import game, nacp, shader_lib
+import game, nacp, nso_syms, shader_lib
 
 SECTIONS = ('Game', 'Controls', 'Performance', 'Game options')   # headings on the single settings screen; Game options: a game's own (settings.tsv)
 DEVICES = ('tv', 'phone', 'mac')   # presets.tsv's device classes: the Apple TV, the iPhone and iPad, the Mac
@@ -55,7 +55,9 @@ def rows():
 
 def preset_rows():
     """presets.tsv as (line, device, preset, game, variable, value) tuples"""
-    for n, line in enumerate((HERE / 'presets.tsv').read_text(encoding='utf-8').splitlines(), 1):
+    p = HERE / 'presets.tsv'
+    if not p.is_file(): return
+    for n, line in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
         if not line.strip() or line.startswith('#'): continue
         c = line.split('\t')
         if len(c) != 6 or not all(c): sys.exit(f'presets.tsv:{n}: 6 columns expected (device, preset, game, variable, value, source), found {len(c)}')
@@ -104,12 +106,41 @@ def fixups_keys(path):   # '# KEY<TAB>value' header rows of a rewriter table, as
 UNKNOWN_LANGUAGES = 'This game\'s files do not list its languages, so some of these may not be in the game. It may then show another one.'
 
 
-def build(gid, patched, control):
+def _module_image(folder, name):   # rewritten ARM64 or translated ARM32 guest image in a patched folder
+    for ext in ('.patched.bin', '.bin'):
+        p = folder / f'{name}{ext}'
+        if p.is_file(): return p
+    return None
+
+
+def game_modules(folder):   # main and the NROs nro.tsv lists, the modules loader.c dm_game_imports reads
+    folder = Path(folder)
+    names, table = ['main'], folder / 'nro.tsv'
+    if table.is_file():
+        names += [w[0] for w in (l.split() for l in table.read_text(encoding='utf-8').splitlines()) if w and not w[0].startswith('#') and w[0] != 'refused']
+    return [p for n in names if (p := _module_image(folder, n)) is not None]
+
+
+def sdk_modules(folder):   # sdk and subsdk<N> modules, as loader.c dm_sdk_modules reads them
+    folder = Path(folder)
+    mods = []
+    for p in folder.glob('*.bin'):
+        m = re.fullmatch(r'(sdk|subsdk(\d+))\.(?:patched\.)?bin', p.name)
+        if m: mods.append((0 if m[1] == 'sdk' else 1, int(m[2]) if m[2] else 0, p))
+    return [p for _, _, p in sorted(mods)]
+
+
+def build(gid, patched, control, other_programs=()):
     platform = os.environ.get('SETTINGS_PLATFORM') or 'ios'
+    device = os.environ.get('SETTINGS_DEVICE') or ('mac' if platform == 'mac' else 'phone')
+    if device not in DEVICES: sys.exit(f'SETTINGS_DEVICE must be one of {", ".join(DEVICES)}: {device}')
     if platform not in ('ios', 'mac'): sys.exit(f'SETTINGS_PLATFORM must be ios or mac: {platform}')
     g = game.load(gid)
     macros = dict(re.findall(r'^#define (DM_GAME_\w+) (.*)$', game.header_one(g), re.M))   # the host's own defaults, as it is compiled for this game
     keys = fixups_keys(Path(patched) / 'main.fixups.tsv')
+    mac_mic = platform == 'mac' and nso_syms.audio_input_capable(
+        p for folder in (patched, *other_programs) for p in Path(folder).glob('*.bin') if not p.name.endswith('.tr.bin'))
+    vi_hdr, vi_res = [], []   # read once, when a row asks: main is large
     have = nacp.languages(control)
     langs = [(c, n) for c, n in nacp.LANGUAGES if not have or c in have]   # no list (a dump or a NUP has no control data, none of its packages may): any language may be the game's, as DM_LANG and the NSP script's check take it
 
@@ -118,11 +149,30 @@ def build(gid, patched, control):
         return macros[name].strip('"')
 
     def shown(cond, n):
+        if '&' in cond: return all(shown(c, n) for c in cond.split('&'))
         if cond == 'always': return True
+        if cond == 'mac-mic': return mac_mic
+        if cond == 'vi-hdr':
+            if not vi_hdr: vi_hdr.append(nso_syms.imports_prefix((m for folder in (patched, *other_programs) for m in game_modules(folder)), '_ZN2nn2vi21QueryDisplayHdrStatus'))
+            return vi_hdr[0]
+        if cond == 'vi-res':
+            if not vi_res:
+                found = False
+                for folder in (patched, *other_programs):
+                    mods = game_modules(folder)
+                    if nso_syms.imports_prefix(mods, '_ZN2nn2vi31QueryDisplayBufferMaxResolution'):
+                        found = True; break
+                    if (nso_syms.imports_prefix(mods, '_ZN2nn2vi12ListDisplays')
+                            or nso_syms.imports_prefix(mods, '_ZN2nn2oe27GetDefaultDisplayResolution')) and any(
+                            b'spec: Ounce' in p.read_bytes() for p in sdk_modules(folder)):
+                        found = True; break
+                vi_res.append(found)
+            return vi_res[0]
         if cond == 'languages>1': return len(langs) > 1
         if cond.startswith('fixups:'): return cond[7:] in keys
         if cond.startswith('gfxapi:'): return os.environ.get('GFXAPI', '') == cond[7:]
         if cond.startswith('platform:'): return platform == cond[9:]
+        if cond == 'mac-or-tv': return platform == 'mac' or device == 'tv'   # the Mac launcher and the Apple TV (SwitchTV's Options, presets.tsv), not the phone
         if cond == 'shaders:rescale':   # the shader library packed with the app carries the resolution-scaling code (SETTINGS_MSL, shader_lib.rescale_code); without one named, the profile says
             lib = os.environ.get('SETTINGS_MSL')
             return bool(shader_lib.rescale_code(lib)) if lib else macro('DM_GAME_SHADER_NO_RESCALE', n) == '0'
@@ -179,14 +229,12 @@ def build(gid, patched, control):
             s.update(on=on_off[0], off=on_off[1], default=on_off[0] if s['default'] == '1' else on_off[1])   # the default as the value the variable takes
         else: sys.exit(f'settings.tsv:{n}: unknown kind {kind}')
         out.append(s)
-    device = os.environ.get('SETTINGS_DEVICE') or ('mac' if platform == 'mac' else 'phone')
-    if device not in DEVICES: sys.exit(f'SETTINGS_DEVICE must be one of {", ".join(DEVICES)}: {device}')
     found = presets(device, g.id, out)
     return {'schema': SCHEMA, 'game': g.id, 'settings': out, **({'presets': found} if found else {})}
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 5: sys.exit('usage: settings.py <game id> <rewritten modules dir> <control.nacp> <out.json>')
-    d = build(*sys.argv[1:4])
+    if len(sys.argv) < 5: sys.exit('usage: settings.py <game id> <rewritten modules dir> <control.nacp> <out.json> [other rewritten module dirs...]')
+    d = build(*sys.argv[1:4], other_programs=sys.argv[5:])
     Path(sys.argv[4]).write_text(json.dumps(d, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
     print(' '.join(s['env'] for s in d['settings']))

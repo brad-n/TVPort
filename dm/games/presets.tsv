@@ -25,7 +25,7 @@ mac	Performance	*	DM_MODEL_LOD	4	dm/games/0400486024DEC000/README.md Model level
 mac	Performance	*	DM_SHADOW_CASCADES	1	dm/games/0400486024DEC000/README.md Shadow cascades: about 0.3 ms a frame on a Mac mini M2 Pro
 tv	Balanced	*	DM_GROUND_MIST	off	dm/games/0400486024DEC000/README.md Recommended for the Apple TV 4K: the mist off, the largest saving
 tv	Balanced	*	DM_REFLECTION_INTERVAL	4	dm/games/0400486024DEC000/README.md Recommended for the Apple TV 4K: an interval of 4, most of the probe saving
-tv	Quality	*	DM_ANISO	16	README.md Options for each game: run 21 on an Apple TV set 16x and the game applied it; everything else stays on, no resolution scale above 100%
-mac	Quality	*	DM_ANISO	16	CHANGELOG.md Anisotropic filtering: about 0.7 ms a frame in Mario Kart 8 Deluxe on a Mac mini M2 Pro, within the noise in Ocarina of Time
+tv	Quality	*	DM_NVN_ANISO	16	README.md Options for each game: run 21 on an Apple TV set 16x and the game applied it; everything else stays on, no resolution scale above 100%
+mac	Quality	*	DM_NVN_ANISO	16	CHANGELOG.md Anisotropic filtering: about 0.7 ms a frame in Mario Kart 8 Deluxe on a Mac mini M2 Pro, within the noise in Ocarina of Time
 mac	Quality	0100152000022000	DM_RES_SCALE	1.5	CHANGELOG.md Resolution scale: Mario Kart 8 Deluxe races hold 60 fps at 1.5x on a Mac mini M2 Pro (Ocarina of Time at 1.5x has an open picture bug: not named for other games)
 mac	Quality	0400E88025B1A000	DM_RENDER_SCALE	2.0	CHANGELOG.md Render scale: Star Fox at 2.0 (1536x864) holds 60 fps on a Mac mini M2

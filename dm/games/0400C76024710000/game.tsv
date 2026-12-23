@@ -24,7 +24,10 @@ romfs_marker	re_chunk_000.pak
 zip_store	.pak:.metallib
 
 # ---- Memory ----
-# the NPDM declares 20 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
+# Unpatched Switch 2 RE Engine startup reservations reach 38.41 GiB into the alias region (32.00 GiB at main+0x12de5a4 and 6.27 GiB at main+0x14cda60).
+# The engine-wide alias_only rule in dm/tools/engine_patches.py shrinks the virtual allocator to 1.25 GiB and caps both QueryMemoryInfo GPU budget functions at 2.75 GiB on iOS
+# so the game fits the standard 5 GiB / 4.375 GiB unentitled iPhone block (reach +4.14 GiB) without extended-virtual-addressing; the Mac loader restores
+# the original 32 GiB / 6.27 GiB layout under its 128 GiB alias region (docs/reference/memory.md).
 mem_reserve	0x140000000
 mem_alias	0x118000000
 mem_stack	0x10000000
@@ -44,4 +47,4 @@ shader_note	PRAGMATA shaders
 # the game calls nvnDeviceSetDepthMode with near = 0 in the check boot: the pipeline bases made before it runs are made for that mode
 depth_mode	zero
 
-# address regions: 2026-11-10, in its first 15 s in nnMain the game's regions reach alias +38.41 GB, past the profile's 4.38 GB alias region, the iPhone layout: the request returning to main+0x12de5a4 takes 32.00 GB: a smaller one works only if its allocator places nothing by fixed offsets; the request returning to main+0x14cda60 takes 6.27 GB: a smaller one works only if its allocator places nothing by fixed offsets (docs/reference/memory.md, Virtual address memory and the alias region) (rewrite 6d87e4dc95ee)
+# address regions: 2026-11-10, in its first 15 s in nnMain the game's regions reach alias +38.41 GB: the request returning to main+0x12de5a4 takes 32.00 GB and main+0x14cda60 takes 6.27 GB (rewrite 6d87e4dc95ee)

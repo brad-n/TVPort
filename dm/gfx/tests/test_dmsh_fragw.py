@@ -91,10 +91,9 @@ int main(int ac, char **av) { @autoreleasepool {
 
 @unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
 class FragW(unittest.TestCase):
-    def test_without_the_option_the_reciprocal_first_products_stay(self):
+    def test_without_the_option_the_reciprocal_first_products_fold_too(self):   # the translator takes either order of the outer multiply itself
         msl = translate()
-        self.assertIn('1.0 / ', body(msl))
-        self.assertGreaterEqual(len(w_products(msl)), 3, body(msl))   # x * w for R0, R2, R3 (R1's is folded upstream)
+        self.assertEqual(w_products(msl), [], body(msl))
 
     def test_with_the_option_every_product_folds(self):
         msl = translate(fragw_fold=True)
@@ -139,7 +138,7 @@ class NoRescale(unittest.TestCase):
             CODE = keep
 
     def test_without_the_option_the_coordinate_is_divided(self):
-        b = body(self.msl())
+        b = body(self.msl(no_rescale=False))
         self.assertIn('support_buffer', b)
         self.assertRegex(b, r'gl_FragCoord\.x;\s+float _\d+ = \(?\*?spvDescriptorSet0|/ ')
 

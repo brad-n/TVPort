@@ -16,8 +16,8 @@ uint64_t now_ns(void) { return bp_now(); }
 static int checks, failed;
 #define CHECK(label, c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); } else printf("ok: %s\n", label); } while (0)
 enum { PSZ = 512 << 10, SUBS = 6 };
-static int resident(const void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
-static int in_set(id o) { pthread_mutex_lock(&g_res_mu); int r = [g_res_objects containsObject:o]; pthread_mutex_unlock(&g_res_mu); return r; }
+static int resident(const void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
+static int in_set(id o) { os_unfair_lock_lock(&g_res_mu); int r = [g_res_objects containsObject:o]; os_unfair_lock_unlock(&g_res_mu); return r; }
 static void look(const void *mem) { void *b; uint64_t o; mtl_addr((uint64_t)(uintptr_t)mem, 16, &b, &o); }
 static void *pool_mem(void) { void *m = NULL; if (posix_memalign(&m, getpagesize(), PSZ)) abort(); memset(m, 0, PSZ); mtl_pool_add(m, PSZ); return m; }
 static void end_sub(void) { mtl_sub_commit(); mtl_wait_at(atomic_load(&g_fence), UINT64_MAX, WS_SYNC); }
@@ -29,13 +29,13 @@ static void frame(const void *a, const void *b, const void *r) {
         if (s == 3 && b) look(b);
         if (s == 2 && r) (void)gmem_map();
         end_sub();
-        if (s == 2 && r) { uint64_t f = atomic_load(&g_fence); pthread_mutex_lock(&g_mu); int k = pool_find((uint64_t)(uintptr_t)r, 1);
+        if (s == 2 && r) { uint64_t f = atomic_load(&g_fence); os_unfair_lock_lock(&g_mu); int k = pool_find((uint64_t)(uintptr_t)r, 1);
             if (k >= 0) { pool_ent *q = &g_pools[k]; if (atomic_load(q->used) < f) atomic_store(q->used, f); q->rd = f; q->rd_t = clock_gettime_nsec_np(CLOCK_MONOTONIC); }
-            pthread_mutex_unlock(&g_mu); }
+            os_unfair_lock_unlock(&g_mu); }
     }
     usleep(4000);   // about 30 ms frames would make the test long; 4 ms keeps a 200 ms window at about 40 frames
 }
-static int listed_resident(const void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].gm && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
+static int listed_resident(const void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].gm && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
 int main(void) { @autoreleasepool {
     mtl_init();
     g_rb_window_ns = 200000000;   // 200 ms (1 s by default)
@@ -57,7 +57,7 @@ int main(void) { @autoreleasepool {
 
     // 2. Learned raw memory: r is read by the raw draw of every frame, h0 and h1 are now idle; the round needs one pool more than the idle ones
     uint8_t *r = pool_mem(); mtl_pool_addressed(r, PSZ);
-    pthread_mutex_lock(&g_mu); { int k = pool_find((uint64_t)(uintptr_t)r, 1); g_pools[k].want = 1; } pthread_mutex_unlock(&g_mu);   // a load read its stub: the next table lists it resident
+    os_unfair_lock_lock(&g_mu); { int k = pool_find((uint64_t)(uintptr_t)r, 1); g_pools[k].want = 1; } os_unfair_lock_unlock(&g_mu);   // a load read its stub: the next table lists it resident
     atomic_fetch_add(&g_gmem_stale, 1);
     frame(h0, h1, r); frame(h0, h1, r);
     CHECK("the table lists the read pool resident", listed_resident(r));

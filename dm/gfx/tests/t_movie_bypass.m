@@ -70,7 +70,7 @@ int main(void) { @autoreleasepool {
         CHECK(r_first == 1 && r_layer == 1 && g_movie_skipped == skipped0 + 2, "the layers are skipped");
         CHECK(r_out == 1 && g_movie_scaled == scaled0 + 1, "the NDSR stage is drawn as the plain scale");
         // the YUV stage still reaches the host's NDVE engine (dispatch_), which has nothing to compute under the bypass: it is not built (its tensors are 88 MB of private memory)
-        CHECK(ndve_engine_dispatch(yuv, &dp) == 0 && atomic_load(&g_nd.state) == 0 && !g_nd.t[0], "under the bypass the NDVE engine is not built");
+        CHECK(ndve_dispatch_index(yuv) < 0 && atomic_load(&g_nd.state) == 0 && !g_nd.t[0], "under the bypass the NDVE engine is not built");
     }
     CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "the submission completes");
     os_unfair_lock_lock(&g_rmu); id<MTLTexture> written = tex_by_id(915); os_unfair_lock_unlock(&g_rmu);

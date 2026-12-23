@@ -34,39 +34,55 @@ static NSUInteger others_size(NSUserDefaults *d, NSString *key) {
     return total;
 }
 
-int front_save_sync_store(const char *local, const char *cloud) {
+// What the stored item is now, for the host's compare before it replaces it (save_sync.h ss_cloud_id): a hash of its bytes and its size. Only this app writes it
+static NSData *stored_item(NSString *key) { return [NSUserDefaults.standardUserDefaults dataForKey:key] ?: [NSData dataWithContentsOfFile:spill_path(key)]; }
+static ss_cloud_id item_id(NSData *z) {
+    ss_cloud_id id = {0};
+    if (!z) return id;
+    uint64_t h = 0xcbf29ce484222325ull; const uint8_t *p = z.bytes;
+    for (NSUInteger i = 0; i < z.length; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    id.present = 1; id.ino = h; id.size = (int64_t)z.length;
+    return id;
+}
+
+int front_save_sync_store(const char *local, const char *cloud, const ss_cloud_id *expected) {
     @autoreleasepool {
+        if (expected) {
+            ss_cloud_id now = item_id(stored_item(store_key(cloud)));
+            if (now.present != expected->present || (now.present && (now.ino != expected->ino || now.size != expected->size))) return SS_STORE_STALE;
+        }
         NSData *raw = [NSData dataWithContentsOfFile:@(local)];
-        if (!raw.length) { fprintf(stderr, "[dm] [RED] tv saves: cannot read %s\n", local); return 0; }
+        if (!raw.length) { fprintf(stderr, "[dm] [RED] tv saves: cannot read %s\n", local); return SS_STORE_ERR; }
         size_t room = raw.length + raw.length / 8 + 65536;   // compression can grow what it cannot shrink, and fails rather than overrun
         NSMutableData *z = [NSMutableData dataWithLength:HEADER + room];
         memcpy(z.mutableBytes, "DMZ2", 4);
         uint64_t size = raw.length; memcpy((uint8_t *)z.mutableBytes + 4, &size, 8);
         size_t n = compression_encode_buffer((uint8_t *)z.mutableBytes + HEADER, room, raw.bytes, raw.length, NULL, COMPRESSION_LZFSE);
-        if (!n) { fprintf(stderr, "[dm] [RED] tv saves: a %llu-byte save did not compress\n", (unsigned long long)size); return 0; }
+        if (!n) { fprintf(stderr, "[dm] [RED] tv saves: a %llu-byte save did not compress\n", (unsigned long long)size); return SS_STORE_ERR; }
         z.length = HEADER + n;
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
         NSString *key = store_key(cloud), *spill = spill_path(key);
         NSFileManager *fm = NSFileManager.defaultManager;
         if (others_size(d, key) + z.length > STORE_LIMIT) {
             [fm createDirectoryAtPath:spill.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-            if (![z writeToFile:spill atomically:YES]) { fprintf(stderr, "[dm] [RED] tv saves: writing %s failed\n", spill.fileSystemRepresentation); return 0; }
+            if (![z writeToFile:spill atomically:YES]) { fprintf(stderr, "[dm] [RED] tv saves: writing %s failed\n", spill.fileSystemRepresentation); return SS_STORE_ERR; }
             [d removeObjectForKey:key]; [d synchronize];
             fprintf(stderr, "[dm] tv saves: %llu bytes packed to %zu, past the preferences' budget: kept in Library/Preferences\n", (unsigned long long)size, z.length);
-            return 1;
+            return SS_STORE_OK;
         }
         [d setObject:z forKey:key];
-        if (![d synchronize]) { fprintf(stderr, "[dm] [RED] tv saves: the preferences did not take the save\n"); return 0; }
+        if (![d synchronize]) { fprintf(stderr, "[dm] [RED] tv saves: the preferences did not take the save\n"); return SS_STORE_ERR; }
         [fm removeItemAtPath:spill error:nil];
         fprintf(stderr, "[dm] tv saves: %llu bytes packed to %zu in the preferences\n", (unsigned long long)size, z.length);
-        return 1;
+        return SS_STORE_OK;
     }
 }
 
-int front_save_sync_fetch(const char *cloud, const char *local) {
+int front_save_sync_fetch(const char *cloud, const char *local, ss_cloud_id *id) {
     @autoreleasepool {
         NSString *key = store_key(cloud);
-        NSData *z = [NSUserDefaults.standardUserDefaults dataForKey:key] ?: [NSData dataWithContentsOfFile:spill_path(key)];
+        NSData *z = stored_item(key);
+        if (id) *id = item_id(z);
         if (!z) return 0;
         uint64_t size = 0;
         int lzfse = z.length > HEADER && !memcmp(z.bytes, "DMZ2", 4);

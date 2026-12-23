@@ -144,6 +144,30 @@ class Anchors(unittest.TestCase):
 
     # ---- data anchors ----
 
+    def test_bss_is_inside_the_module_up_to_the_headers_size(self):
+        """.bss follows .data for the size at 0x3C, though the loaded image stops at .data's end: a pointer cheat's base
+        or data freeze there anchors and compiles across builds, and only past .bss is an address outside the module."""
+        old = self.build('a', {0x100: reader(0x100, SIZE + 0x100), 0x200: reader(0x200, SIZE + 0x100, 0x20)})
+        new = self.build('b', {0x300: reader(0x300, SIZE + 0x280), 0x500: reader(0x500, SIZE + 0x280, 0x20)}, build=B2)
+        self.assertEqual(old.where(SIZE), 'bss')
+        self.assertEqual(old.where(SIZE + BSS - 8, 8), 'bss')
+        self.assertIsNone(old.where(SIZE + BSS - 4, 8))
+        self.assertIsNone(old.where(SIZE + BSS))
+        self.assertIsNone(old.where(SIZE - 4, 8))   # across .data's end and the bss's start
+        text = (f'[Pointer]\n580F0000 {SIZE + 0x100:08X}\n780F0000 00000038\n640F0000 00000000 000003E7\n'
+                f'[Freeze]\n02000000 {SIZE + 0x11E:08X} 000003E7\n')
+        got, report, skipped = self.roundtrip(old, new, text)
+        self.assertEqual(skipped, 0, report)
+        self.assertEqual(got['Pointer'][2][:2], [0x580f0000, SIZE + 0x280])
+        self.assertEqual(got['Freeze'][2], [0x02000000, SIZE + 0x29e, 0x3e7])
+        # a fixed main address in .bss compiles on its build; one past .bss is still outside the module
+        self.source(f'format = 1\n[[cheats]]\nname = "In"\nbuilds = ["1111111111111111"]\ntarget = "main+{SIZE + 0x100:#X}"\ntype = "u32"\nvalue = 1\n'
+                    f'[[cheats]]\nname = "Out"\nbuilds = ["1111111111111111"]\ntarget = "main+{SIZE + BSS:#X}"\ntype = "u32"\nvalue = 1\n')
+        _, entries, report, skipped = ca.compile_source(self.dir / 's.cheats.toml', old)
+        self.assertEqual(skipped, 1, report)
+        self.assertEqual(entries[0][2], [0x04000000, SIZE + 0x100, 1])
+        self.assertIn('outside the main NSO image', report[1])
+
     def test_data_field_follows_the_object_the_code_references(self):
         """A stat field keeps its offset from the object the code references, wherever the object moves."""
         old = self.build('a', {0x100: reader(0x100, 0x4100), 0x200: reader(0x200, 0x4100, 0x20)})
@@ -439,7 +463,8 @@ class Anchors(unittest.TestCase):
     def test_a_file_named_after_the_title_id_names_no_build(self):
         """A file named after the title ID is taken as written for the NSO's build, not refused as another build's."""
         (self.dir / 't').mkdir()
-        npdm = bytearray(0xa0); struct.pack_into('<I', npdm, 0x70, 0x80); npdm[0x80:0x84] = b'ACI0'
+        npdm = bytearray(0xa0); npdm[:4] = b'META'; npdm[0x20:0x24] = b'ACI0'; npdm[0x30:0x38] = b'1.0.0\0\0\0'
+        struct.pack_into('<II', npdm, 0x70, 0x80, 0x20); npdm[0x80:0x84] = b'ACI0'
         struct.pack_into('<Q', npdm, 0x90, 0x0100abcd00000000); (self.dir / 't/main.npdm').write_bytes(npdm)
         old = self.build('t/main', {0x100: reader(0x100, 0x4100), 0x200: reader(0x200, 0x4100, 0x20)})
         self.assertEqual(old.title, '0100ABCD00000000')
@@ -592,6 +617,92 @@ data = [{refs}]
         meta = ca.meta_text('s.cheats.toml', old, entries, {}, text).split('\n')
         head = meta[2].split('\t'); row = dict(zip(head, next(l for l in meta if l.startswith('HP never')).split('\t')))
         self.assertEqual((row['action'], row['address'], row['type']), ('never-decrease', '0:0x411C', 's16'))
+
+    def test_code_entry_applied_once(self):
+        """A code entry with once = true gets the meta's once column (the host's one-pass "set", the panel's Apply); once on
+        a non-code cheat, a master or with a non-boolean value is refused rather than silently ignored."""
+        old = self.build('a', {0x100: reader(0x100, 0x4100)})
+        self.source('''format = 1
+[[cheats]]
+name = "Warp now"
+section = "Warps"
+code = """
+04000000 00004120 00000001
+"""
+builds = ["1111111111111111"]
+once = true
+[[cheats]]
+name = "Always"
+code = """
+04000000 00004124 00000002
+"""
+builds = ["1111111111111111"]
+[[cheats]]
+name = "Explicit false"
+code = """
+04000000 00004128 00000003
+"""
+builds = ["1111111111111111"]
+once = false
+[[cheats]]
+name = "Data once"
+target = "0x4100"
+type = "u32"
+value = 1
+once = true
+[[cheats]]
+name = "Data once false"
+target = "0x4100"
+type = "u32"
+action = "set"
+value = 1
+once = false
+[[cheats]]
+name = "Patch once"
+patch = [{ at = "main+0x100", new = "D503201F" }]
+builds = ["1111111111111111"]
+once = true
+[[cheats]]
+name = "Label once"
+label = true
+once = true
+[[cheats]]
+name = "Master once"
+master = true
+code = "04000000 0000412C 00000004"
+builds = ["1111111111111111"]
+once = true
+[[cheats]]
+name = "Not a boolean"
+code = "04000000 00004130 00000005"
+builds = ["1111111111111111"]
+once = "yes"
+[[cheats]]
+name = "Integer once"
+code = "04000000 00004134 00000006"
+builds = ["1111111111111111"]
+once = 1
+''')
+        _, entries, report, skipped = ca.compile_source(self.dir / 's.cheats.toml', old)
+        got = {e[0]: e for e in entries}
+        self.assertEqual(got['Warp now'][2], [0x04000000, 0x4120, 1])   # the program itself is unchanged
+        self.assertEqual((got['Warp now'][3]['kind'], got['Warp now'][3]['once']), ('code', '1'))
+        self.assertNotIn('once', got['Always'][3])
+        self.assertNotIn('once', got['Explicit false'][3])
+        self.assertEqual(skipped, 7)
+        self.assertIn('action = "set"', [r for r in report if 'Data once"' in r][0])
+        self.assertIn('action = "set"', [r for r in report if 'Data once false' in r][0])
+        self.assertIn('not masters', [r for r in report if 'Patch once' in r][0])
+        self.assertIn('not masters', [r for r in report if 'Label once' in r][0])
+        self.assertIn('not masters', [r for r in report if 'Master once' in r][0])
+        self.assertIn("not 'yes'", [r for r in report if 'Not a boolean' in r][0])
+        self.assertIn('not 1', [r for r in report if 'Integer once' in r][0])
+        text = ca.render(entries)
+        meta = ca.meta_text('s.cheats.toml', old, entries, {}, text).split('\n')
+        head = meta[2].split('\t'); rows = {l.split('\t')[0]: dict(zip(head, l.split('\t'))) for l in meta[3:] if l}
+        self.assertEqual((rows['Warp now']['once'], rows['Warp now']['section']), ('1', 'Warps'))
+        self.assertEqual(rows['Always']['once'], '')
+        self.assertEqual(rows['Explicit false']['once'], '')
 
     def test_instruction_lengths_of_every_form(self):
         """Instruction lengths of the forms the host VM does not run yet: a wrong length would misread every later word of a community file."""

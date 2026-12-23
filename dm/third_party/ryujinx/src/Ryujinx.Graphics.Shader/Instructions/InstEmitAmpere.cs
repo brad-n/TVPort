@@ -67,15 +67,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
             X(AmpereOpcodes.Call, InstName.Cal, InstEmit.ACall, B, writesRd: false);
             // ERRBAR 0x9ab, which follows a MEMBAR, only orders error reporting. YIELD 0x946 (CuAssembler's sm_86 records: 0x...7946 is "YIELD ;") only lets the scheduler
             // run another of the warp's paths: Resident Evil 4's 21 compute shaders with it have it after MEMBAR; ERRBAR, before a branch.
-            foreach (int op in new[] { 0x918, 0x91a, 0x945, 0x941, 0x942, 0x946, 0x948, 0x9ab })
+            foreach (int op in new[] { 0x348, 0x918, 0x91a, 0x945, 0x941, 0x942, 0x946, 0x948, 0x9ab })
             {
                 X(op, InstName.Nop, InstEmit.ANop, InstProps.None, writesRd: false);
             }
 
             // 0xf55 and 0xf56 move convergence barrier B15 to and from R26 around warp shuffles (BMOV): Hyrule Warriors: Age of Imprisonment's pixel shaders
-            // 02e49c189b769074 and 49241cf469c76830 save it before each block of SHFL and restore it after, 16 times each. With the barriers themselves no-ops,
-            // they are too: no other instruction reads R26 after them, and the general register next to the barrier field (R15) is read live by an FMUL.
-            foreach (int op in new[] { 0xf55, 0xf56 })
+            // 02e49c189b769074 and 49241cf469c76830 save it before each block of SHFL and restore it after, 16 times each. 0x355 and 0x356 are the general-register
+            // BMOV.32[.CLEAR] Rd, B# / BMOV.32 B#, Rb forms (The Elder Scrolls IV: Oblivion Remastered's 16 cs_global compute shaders, e.g. bc0ba9935ea9a856,
+            // saving and restoring B0 around nested BSSY/BSYNC/BREAK). With the barriers themselves no-ops, they are too: in all observed shaders the saved register
+            // is read only by the matching restore.
+            foreach (int op in new[] { 0x355, 0x356, 0xf55, 0xf56 })
             {
                 X(op, InstName.Nop, InstEmit.ANop, InstProps.None, writesRd: false);
             }
@@ -85,6 +87,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             InstEmit.RegisterAmpereTensor(X);
             InstEmit.RegisterAmpereHalfCompare(Alu);
             InstEmit.RegisterAmpereGeometry(Alu, X);
+            InstEmit.RegisterAmpereTtu(X);
         }
 
         private static void X(int opcode, InstName name, InstEmitter emitter, InstProps props, bool uniform = false, bool writesRd = true)
@@ -267,9 +270,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's compute tables), texture slot t to c[2] + 0x20 + 8 t, separate texture r to
         // c[2] + 0x168 + 8 r, separate sampler r to c[2] + 0x568 + 8 r and image slot i to c[2] + 0x120 + 8 i (NVN's handle tables). Other offsets stay.
         // Push block 1 (control +0xaa words; PRAGMATA's buffer entries and handles) lies between push block 0 and the uniform entries, mapped to c[24] + 0x100.
-        // NVN2 graphics stages read the buffer entries the game pushes for them from a bank of their own, c[25 + stage index] (QueryAmpereStageBank): mapped to their push block
-        // in c[24] (AStageBlock). A bank past the push constants' (24) that is not the stage's is refused here: the binding table ends there, and it failed later as an
-        // IndexOutOfRangeException (PRAGMATA: 18,198 shaders before the map)
+        // A bank past the push constants' (24) is another push block of the stage group, c[24 + b] (APushBlock): mapped to block b in c[24]. Left as it was, the binding table
+        // ended there, and it failed later as an IndexOutOfRangeException (PRAGMATA: 18,198 shaders before the map)
         private static (int Bank, int Offset) AMapC0(EmitterContext context, int bank, int offset)
         {
             if (bank > 24)
@@ -279,7 +281,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     throw AFail(context, $"stage buffer bank c[{bank}] read at 0x{offset:x}, past its push block");
                 }
 
-                return (24, AStageBlock(context, bank) * 0x100 + offset);
+                return (24, APushBlock(bank) * 0x100 + offset);
             }
 
             int[] layout = bank == 0 ? context.TranslatorContext.GpuAccessor.QueryAmpereComputeC0Layout() : null;
@@ -289,23 +291,26 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 return (bank, offset);
             }
 
-            int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3], push = (layout[4] + 0xf) & ~0xf;
-            // Push block 1 (control +0xaa: the driver's accessor reads +0xa9 + block, the words of each push block; dmsh_abi.h DMSH_PUSH_BLOCKS) follows push block 0,
-            // before the uniform entries: PRAGMATA's c8f5a992ec204a44 reads {address, size} pairs at 0x20 / 0x28 and 0x30 / 0x38, right after its one push word, and
-            // b12078fe3bce1273, with no push words, the three 8-byte handles it pushes at 0x10, 0x18 and 0x20, then its uniform entries
-            int pushed = layout.Length > 7 ? (layout[7] + 0xf) & ~0xf : 0;
-            int pb = 0x10 + push;
-            int ub = pb + pushed;
+            int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3];
+            // All push blocks precede the uniform entries, in block order and aligned to 16 bytes.
+            // PRAGMATA uses block 1 for buffer entries and Cyberpunk 2077 uses block 7 for an address.
+            int ub = 0x10;
+            for (int block = 0; block < 8; block++)
+            {
+                int field = block == 0 ? 4 : 6 + block;
+                int bytes = field < layout.Length ? (layout[field] + 0xf) & ~0xf : 0;
+                if (offset >= ub && offset < ub + bytes)
+                {
+                    return (24, block * 0x100 + (offset - ub));
+                }
+
+                ub += bytes;
+            }
             int sb = ub + 0x10 * ubos;
             int hb = sb + 0x10 * ssbos;
             int sepTextures = hb + 8 * textures;
             int sepSamplers = sepTextures + 8 * (layout.Length > 5 ? layout[5] : 0);
             int ib = sepSamplers + 8 * (layout.Length > 6 ? layout[6] : 0);
-
-            if (offset >= 0x10 && offset < pb)
-            {
-                return (24, offset - 0x10);
-            }
 
             if (offset >= ub && offset < sb)
             {
@@ -316,13 +321,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 }
 
                 return (0, 0x210 + (offset - ub));
-            }
-
-            // Push block 1, mapped to c[24] + 0x100. PRAGMATA's compute shaders load and store through the buffer addresses it holds (a persistent kernel spins on a work counter
-            // behind one); taken for uniform slots, which the game never bound, or read at the wrong place, the GPU never finished its first 3D frame
-            if (offset >= pb && offset < ub)
-            {
-                return (24, 0x100 + (offset - pb));
             }
 
             if (offset >= sb && offset < hb)
@@ -345,27 +343,38 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 return (2, 0x568 + (offset - sepSamplers));
             }
 
-            if (offset >= ib && offset < size)
+            int asBase = layout.Length > 14 ? ib + 8 * layout[14] : size;
+
+            if (offset >= ib && offset < asBase)
             {
                 return (2, 0x120 + (offset - ib));
+            }
+
+            if (offset >= asBase && offset < size)
+            {
+                int asOff = offset - asBase;
+
+                if (asOff >= 32 * 8)
+                {
+                    throw AFail(context, $"compute acceleration structure slot {asOff >> 3}, past the host's 32");
+                }
+
+                context.ResourceManager.EnsureAccelerationStructureBinding(asOff >> 3);
+
+                return (0, 0x900 + asOff);
             }
 
             return (bank, offset);
         }
 
-        // A constant bank past the push constants' (24) is an NVN2 graphics stage's buffer bank: stage i (vertex 0, hull or mesh 1, domain 2, geometry 3, pixel 4) reads c[25 + i]
-        // (QueryAmpereStageBank), which holds what the game pushes into the graphics push block 1 + i with nvnCommandBufferPushGraphicsConstants: {address, size} entries, 16 bytes
-        // each, or 8-byte handles, as compute reads its own from push block 1. PRAGMATA pushes the mesh stage's six entries into block 2 and the pixel stage's five into block 5 before
-        // its visibility and material passes. The bank maps to that block of c[24] (dmsh_abi.h DMSH_PUSH_BLOCKS; an indexed read, LDC Ra / ULDC URa, is moved by the block's base
-        // with it). Taken for the uniform slots the game binds, the mesh shader read three unbound slots and the material pass the wrong tables: every object drawn through the
-        // visibility buffer came out black. Another stage's bank is refused.
-        private static int AStageBlock(EmitterContext context, int bank)
+        // NVN2's push blocks are constant banks: block b of the stage group (nvnCommandBufferPushGraphicsConstants / PushComputeConstants, block b) is c[24 + b], for every stage
+        // of the group. The 5-bit bank field reaches c[31], block 7, the last of the group's eight (dmsh_abi.h DMSH_PUSH_BLOCKS). The game chooses the blocks: PRAGMATA pushes its
+        // vertex stage's {address, size} entries into block 1 (c[25]), its mesh stage's into block 2 (c[26]) and its pixel stage's into block 5 (c[29]); Cyberpunk 2077 pushes one
+        // 8-byte address into block 7 of both groups at boot, which 2,237 of its pixel and 852 of its vertex shaders read as c[31][0], and its pixel shaders also read c[25].
+        // The bank maps to that block of c[24] (an indexed read, LDC Ra / ULDC URa, is moved by the block's base with it). Taken for the uniform slots the game binds, PRAGMATA's
+        // mesh shader read three unbound slots and its material pass the wrong tables: every object drawn through the visibility buffer came out black
+        private static int APushBlock(int bank)
         {
-            if (bank != context.TranslatorContext.GpuAccessor.QueryAmpereStageBank())
-            {
-                throw AFail(context, $"constant bank c[{bank}], which is not this stage's buffer bank");
-            }
-
             return bank - 24;
         }
 
@@ -436,6 +445,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
         private static Operand AFloat(EmitterContext context, ASrc s, Instruction fpType = Instruction.FP32)
         {
             return context.FPAbsNeg(AGet(context, s), s.Abs, s.Neg, fpType);
+        }
+
+        // A 64-bit float operand (F64): a 32-bit immediate supplies the high word with the low word zero (as on Maxwell);
+        // registers, uniform registers and constant buffers supply the 64-bit pair low word first.
+        private static Operand ADouble(EmitterContext context, ASrc s)
+        {
+            Operand raw = s.Kind == AKind.Imm
+                ? context.PackDouble2x32(Const(0), Const(s.Value))
+                : context.PackDouble2x32(AGet(context, s), AGetHigh(context, s));
+
+            return context.FPAbsNeg(raw, s.Abs, s.Neg, Instruction.FP64);
         }
 
         private static Operand AInt(EmitterContext context, ASrc s)
@@ -531,8 +551,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return result;
         }
 
-        // BRX Ra, imm: to the next instruction + Ra + imm; the decoder found the targets in the c1 jump table. Each target but the last is taken where the
-        // address matches; the last one unconditionally (Ra holds one of the table's values).
+        // BRX Ra, imm: to the next instruction + Ra + imm; the decoder found the targets in the c1 jump table. Ra holds one of the table's values, so the
+        // last target is taken unconditionally. As Maxwell's Brx: when every target but the last comes after the BRX block and has it as its only
+        // predecessor, the targets are chained (each checks the address on entry and goes on to the next), which structures as nested if/else; otherwise
+        // the branches are emitted in descending order. Ascending sequential branches made a goto flag per target, carried around a loop that holds the BRX.
         public static void ABrx(EmitterContext context)
         {
             InstOp currOp = context.CurrOp;
@@ -546,13 +568,32 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             long next = (long)currOp.Address + Decoder.AmpereInstSize + op.BranchOffset;
             Operand address = context.IAdd(Register(op.Ra, op.Opcode == AmpereOpcodes.Brxu ? RegisterType.Uniform : RegisterType.Gpr), Const((int)next));
-            Block[] targets = context.CurrBlock.Successors.Skip(startIndex).OrderBy(b => b.Address).ToArray();
+            Block[] targets = context.CurrBlock.Successors.Skip(startIndex).OrderBy(b => b.Address).DistinctBy(b => b.Address).ToArray();
+            Block fallThrough = startIndex != 0 ? context.CurrBlock.Successors[0] : null;
+            bool chain = true;
 
-            for (int i = 0; i < targets.Length; i++)
+            // A target the BRX's own predicate can fall through to would check an address the skipped BRX never computed
+            for (int i = 0; i < targets.Length - 1 && chain; i++)
+            {
+                chain = targets[i].Predecessors.Count == 1 && targets[i].Address > context.CurrBlock.Address && targets[i] != fallThrough;
+            }
+
+            if (chain)
+            {
+                for (int i = 0; i < targets.Length - 1; i++)
+                {
+                    context.SetBrxTarget(targets[i].Address, address, (int)targets[i].Address, targets[i + 1].Address);
+                }
+
+                context.Branch(context.GetLabel(targets[0].Address));
+                return;
+            }
+
+            for (int i = targets.Length - 1; i >= 0; i--)
             {
                 Operand label = context.GetLabel(targets[i].Address);
 
-                if (i == targets.Length - 1)
+                if (i == 0)
                 {
                     context.Branch(label);
                 }
@@ -608,10 +649,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
         }
 
-        // CALL.REL.NOINC target: a function call; the callee returns to the next instruction (RET.REL.NODEC, through the return offset the caller left in a
-        // register, which the call itself replaces).
+        // Ordinary shaders keep their existing inferred native-call ABI. RT
+        // entries instead prove an unchanged driver RPC and flatten NOINC
+        // transfers into the caller CFG; the target can also be a named entry.
         public static void ACall(EmitterContext context)
         {
+            if (context.TranslatorContext.RayTracingProgram != null)
+            {
+                RayTracingControlFlow.ValidateCall(context.CurrOp);
+                context.Branch(context.GetLabel(RayTracingControlFlow.DirectTarget(context.CurrOp)));
+                return;
+            }
             if (Decoder.IsAmpereJumpCall(context.Program, context.CurrOp))
             {
                 context.Branch(context.GetLabel(Decoder.AmpereTarget(context.CurrOp)));
@@ -625,6 +673,12 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         public static void ARet(EmitterContext context)
         {
+            if (context.TranslatorContext.RayTracingProgram != null)
+            {
+                RayTracingControlFlow.ValidateReturn(context.CurrOp);
+                context.Return();
+                return;
+            }
             if (!context.IsNonMain)
             {
                 throw AFail(context, "RET in the main function");

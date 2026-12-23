@@ -16,12 +16,12 @@ static uint32_t value(int p, uint64_t off) { return (uint32_t)(p + 1) << 24 | (u
 static int entry_of(id<MTLBuffer> map, uint64_t addr, int *stub) {
     const uint8_t *t = (const uint8_t *)map.contents;
     for (int k = 1; k < ENTRIES; k++) { uint64_t e[2]; memcpy(e, t + (size_t)k * DMSH_GMEM_MAP_ENTRY, sizeof e); if (e[0] == ~0ull) break;
-        if (addr >= e[0] && addr < e[1]) { uint32_t f; memcpy(&f, t + (size_t)k * DMSH_GMEM_MAP_ENTRY + 28, 4); if (stub) *stub = (int)f; return k; } }
+        if (addr >= e[0] && addr < e[1]) { uint32_t f; memcpy(&f, t + (size_t)k * DMSH_GMEM_MAP_ENTRY + 24, 4); if (stub) *stub = (int)f; return k; } }
     return 0;
 }
 static int stubs_in(id<MTLBuffer> map) {
     const uint8_t *t = (const uint8_t *)map.contents; int n = 0;
-    for (int k = 1; k < ENTRIES; k++) { uint64_t e0; memcpy(&e0, t + (size_t)k * DMSH_GMEM_MAP_ENTRY, 8); if (e0 == ~0ull) break; uint32_t f; memcpy(&f, t + (size_t)k * DMSH_GMEM_MAP_ENTRY + 28, 4); n += f != 0; }
+    for (int k = 1; k < ENTRIES; k++) { uint64_t e0; memcpy(&e0, t + (size_t)k * DMSH_GMEM_MAP_ENTRY, 8); if (e0 == ~0ull) break; uint32_t f; memcpy(&f, t + (size_t)k * DMSH_GMEM_MAP_ENTRY + 24, 4); n += f != 0; }
     return n;
 }
 // What a translated raw load does (GlobalToStorage): find the entry, set its bit in the read log (second half), read the word at address + delta; an address in no entry reads 0
@@ -41,7 +41,7 @@ static void gpu_read(id<MTLBuffer> map, id<MTLBuffer> log, const uint64_t *addr,
     CHECK("GPU read has no error", cb.error == nil);
     memcpy(out, ob.contents, (size_t)n * 4);
 }
-static int wired(uint64_t a) { pthread_mutex_lock(&g_mu); int i = pool_find(a, 1), r = i >= 0 && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
+static int wired(uint64_t a) { os_unfair_lock_lock(&g_mu); int i = pool_find(a, 1), r = i >= 0 && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
 int main(void) { @autoreleasepool {
     // The ranking: a pool nobody wired, wrote or read is skipped even when the budget would fit it; one that was read comes before a wired one
     {
@@ -85,7 +85,7 @@ int main(void) { @autoreleasepool {
     CHECK("a new table", map2 != map);
     CHECK("pool 2, pool 4 and the window are resident entries now", entry_of(map2, a2, &stub) && !stub && entry_of(map2, a4, &stub) && !stub && entry_of(map2, bigw, &stub) && !stub);
     CHECK("the others are still stubs", entry_of(map2, a0, &stub) && stub == 1 && stubs_in(map2) == N - 2 + 39);
-    { pthread_mutex_lock(&g_mu); int i = g_big[0].chunk[20] - 1; uint64_t bytes = i >= 0 ? g_pools[i].end - g_pools[i].lo : 1ull << 40; pthread_mutex_unlock(&g_mu); CHECK("the window's buffer is 16 MiB", bytes == S); }
+    { os_unfair_lock_lock(&g_mu); int i = g_big[0].chunk[20] - 1; uint64_t bytes = i >= 0 ? g_pools[i].end - g_pools[i].lo : 1ull << 40; os_unfair_lock_unlock(&g_mu); CHECK("the window's buffer is 16 MiB", bytes == S); }
     CHECK("only what was read is wired", g_pool_res_n - res0 == 3 && wired(a2) && wired(a4) && g_pools[g_big[0].chunk[20] - 1].res && !wired(a0));
     // The same reads now return the pools' bytes
     memset(log.contents, 0, log.length);
@@ -100,7 +100,7 @@ int main(void) { @autoreleasepool {
     mtl_sub_begin(); id<MTLBuffer> map3 = gmem_map(); CHECK("submission completes", mtl_wait(mtl_sub_commit(), 5000000000ull));
     CHECK("pool 0 is resident in its turn", entry_of(map3, a0, &stub) && !stub);
     CHECK("the same table while nothing changes", gmem_map() == map3);
-    CHECK("the pools' read was recorded (rd, and the use stamp for pool_age)", ({ pthread_mutex_lock(&g_mu); int i = pool_find(a2, 1); uint64_t u = g_pools[i].rd; pthread_mutex_unlock(&g_mu); u >= 501; }));
+    CHECK("the pools' read was recorded (rd, and the use stamp for pool_age)", ({ os_unfair_lock_lock(&g_mu); int i = pool_find(a2, 1); uint64_t u = g_pools[i].rd; os_unfair_lock_unlock(&g_mu); u >= 501; }));
     CHECK("GPU success", !mtl_last_commit_error());
     printf("t_gmem_learned: %d checks, %d failed\n", checks, failed); return failed != 0;
 } }

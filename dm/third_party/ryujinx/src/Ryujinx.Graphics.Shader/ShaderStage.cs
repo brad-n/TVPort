@@ -18,6 +18,8 @@ namespace Ryujinx.Graphics.Shader
         {
             /// <summary>
             /// Checks if the shader stage supports render scale.
+            /// nxnative: the resolution-scaling code itself is emitted only when the profile key shader_no_rescale is 0
+            /// (IGpuAccessor.QueryHostRenderScaleOne), for the engine-wide resolution scale (nvn_rscale.inc).
             /// </summary>
             public bool SupportsRenderScale =>
                 shaderStage is ShaderStage.Vertex or ShaderStage.Fragment or ShaderStage.Compute;

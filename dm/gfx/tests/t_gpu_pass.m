@@ -1,5 +1,5 @@
-// GPU pass efficiency (DM_NVN_BARRIER=game, DM_NVN_LAZY_CLEAR_BINDLESS): the draw-pass entry barrier decision, with an image heap present too (upstream's draw barriers, e7750541: no full
-// barrier for it, the start barriers flush the aliases), and the waiting clears' sampling test for texture-handle programs. ./t_gpu_pass [global]  (global: DM_NVN_LAZY_CLEAR_BINDLESS=0)
+// GPU pass efficiency (DM_NVN_BARRIER=game): the draw-pass entry barrier decision, with an image heap present too (upstream's draw barriers, e7750541: no full
+// barrier for it, the start barriers flush the aliases). ./t_gpu_pass
 #include "../nvn/nvn_mtl.m"
 void *front_metal_layer(void) { return NULL; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
@@ -57,43 +57,8 @@ static void barrier_case(void) {
     owner = nil;
 }
 
-static NvProg *handle_prog(int kind) {   // a fragment shader with texture handles the host cannot read (kind) beside a bindless flag
-    NvProg *pr = [NvProg new]; pr->sh[1] = [NvShader new]; pr->sh[1]->stage = 1; pr->sh[1]->rf.bindless = 1; pr->sh[1]->rf.nb = 1; pr->sh[1]->rf.b[0] = (nvn_rbind){.kind = kind};
-    return pr;
-}
-static void lazy_clear_case(int bindless_on) {
-    state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); g_nlc = 0;
-    R.rt.n = 1; R.rt.color[0] = &tb; R.has_rt = 1; R.clear_c[0] = 1; R.cc[0] = MTLClearColorMake(0, 1, 0, 1); lc_push();
-    CHECK(g_nlc == 1 && !R.clear_c[0], "a clear with no draw waits");
-    NvProg *pr = handle_prog(NVN_RB_TEXA);
-    if (!bindless_on) { CHECK(lc_sampled(pr) == 1 && g_lc_reason == 1, "off: a texture-handle program counts as sampling the waiting clear"); }
-    else {
-        CHECK(lc_sampled(pr) == 0, "a texture-handle program does not sample a texture no descriptor was ever written for");
-        // the draw attaches the cleared target: the clear is its load action, no pass of its own
-        uint64_t t0 = g_lc_taken, l0 = g_lc_landed;
-        memset(&R, 0, sizeof R); R.rt.n = 1; R.rt.color[0] = &tb; R.has_rt = 1;
-        lc_take(pr);
-        CHECK(g_lc_taken == t0 + 1 && g_lc_landed == l0 && R.clear_c[0] == 1 && g_nlc == 0, "bindless draw: the waiting clear became the pass's load action (taken, nothing landed)");
-        // a texture with a descriptor may be sampled through a handle table: the clear lands first
-        state_reset(); memset(&R, 0, sizeof R); g_nlc = 0;
-        R.rt.n = 1; R.rt.color[0] = &tc; R.has_rt = 1; R.clear_c[0] = 1; lc_push();
-        mtl_reg_tex(7, &tc, NULL);
-        CHECK(tex_ever_registered(tc.serial) && !tex_ever_registered(tb.serial), "registration is remembered per serial");
-        CHECK(lc_sampled(pr) == 1 && g_lc_reason == 1, "a registered texture may be sampled by a handle-table draw: counts as sampled");
-        uint64_t y0 = g_lc_why[1]; memset(&R, 0, sizeof R); R.rt.n = 1; R.rt.color[0] = &tb; R.has_rt = 1; lc_take(pr);
-        CHECK(g_lc_why[1] == y0 + 1 && g_nlc == 0, "...and lands in a pass of its own, counted under that reason");
-        // the draw attaches other targets: the leftover lands (reason 2)
-        state_reset(); memset(&R, 0, sizeof R); g_nlc = 0;
-        R.rt.n = 1; R.rt.color[0] = &tb; R.has_rt = 1; R.clear_c[0] = 1; lc_push();
-        uint64_t z0 = g_lc_why[2]; memset(&R, 0, sizeof R); R.rt.n = 1; R.rt.color[0] = &ta; R.has_rt = 1; lc_take(pr);
-        CHECK(g_lc_why[2] == z0 + 1 && g_nlc == 0, "a waiting clear of a target the draw does not attach lands, counted as such");
-    }
-    CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull) && !mtl_last_commit_error(), "lazy clear submission completes");
-}
-
-int main(int argc, char **argv) { @autoreleasepool {
-    int global = argc > 1 && !strcmp(argv[1], "global");
-    setenv("DM_NVN_BARRIER", "game", 1); setenv("DM_NVN_LAZY_CLEAR_BINDLESS", global ? "0" : "1", 1);
+int main(void) { @autoreleasepool {
+    setenv("DM_NVN_BARRIER", "game", 1);
     mtl_init(); CHECK(barrier_game() == 1, "switches read");
     tex_t *all[] = {&ta, &tb, &tc};
     for (int i = 0; i < 3; i++) all[i]->d = (nvn_texdesc){.target = NVN_TEXTURE_TARGET_2D, .format = NVN_FORMAT_RGBA8, .width = 8, .height = 8, .depth = 1, .levels = 1, .samples = 1};
@@ -104,6 +69,5 @@ int main(int argc, char **argv) { @autoreleasepool {
     g_ha = [g_heap newTextureWithDescriptor:d offset:0]; g_hb = [g_heap newTextureWithDescriptor:d offset:0];
     CHECK(g_heap && g_ha && g_hb, "placement heap with two aliased variants");
     barrier_case();
-    lazy_clear_case(!global);
-    printf("GPU_PASS %s: %d checks, %d failed\n", global ? "global" : "pass", checks, failed); return failed != 0;
+    printf("GPU_PASS: %d checks, %d failed\n", checks, failed); return failed != 0;
 } }

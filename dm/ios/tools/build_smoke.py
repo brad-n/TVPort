@@ -53,13 +53,14 @@ def main():
         (patched / f'{name}.patched.bin').write_bytes(bytes(0x10000))
         fixups = patched / f'{name}.fixups.tsv'
         fixups.write_text('# TEXT_END 0x4000\n# PATCH_OFF 0xc000\n'
-                          '# KEY_PAGE_OFF 0x8000\n# KEY_PAGE_SIZE 0x4000\n')
+                          '# KEY_PAGE_OFF 0x8000\n# KEY_PAGE_SIZE 0x4000\n'
+                          '# ALIAS_CUT\t0x100\t1f2003d5\t00000000\n')
         shutil.copyfile(fixups, tables / fixups.name)
 
     env = dict(os.environ, GAME=profile.id, DM_GAME=profile.id,
                DM_BUNDLE_ID='org.nxnative.ci', DM_URL_SCHEME='switchtv-ci', DM_SWITCHTV_GROUP='', DM_DISPLAY_NAME='CI build fixture',
                DM_APP_VERSION='1.0', DM_APP_CATEGORY=profile.get('app_category'),
-               DM_TEAM_ID='', DM_SCHEME_NAME='DmIOS', DM_APPICON='',
+               DM_TEAM_ID='', DM_SCHEME_NAME='DmIOS',
                DM_SHOW_FPS='NO', DM_LANG='en-US')
 
     def run(*command, capture=False):

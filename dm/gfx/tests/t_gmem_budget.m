@@ -16,8 +16,8 @@ static int in_table(id<MTLBuffer> map, const void *mem) {
     for (int k = 1; k < DMSH_GMEM_MAP_ENTRIES; k++) { uint64_t e[2]; memcpy(e, t + (size_t)k * DMSH_GMEM_MAP_ENTRY, sizeof e); if (e[0] == ~0ull) break; if ((uint64_t)(uintptr_t)mem >= e[0] && (uint64_t)(uintptr_t)mem < e[1]) return 1; }
     return 0;
 }
-static int wired(const void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
-static void stamp(const void *mem, uint64_t v) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1); if (i >= 0) atomic_store(g_pools[i].used, v); pthread_mutex_unlock(&g_mu); }
+static int wired(const void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
+static void stamp(const void *mem, uint64_t v) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1); if (i >= 0) atomic_store(g_pools[i].used, v); os_unfair_lock_unlock(&g_mu); }
 int main(void) { @autoreleasepool {
     // The ranking, without a GPU
     {

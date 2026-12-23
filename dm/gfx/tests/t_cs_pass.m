@@ -1,8 +1,8 @@
 // Compute dispatches between the clears and draws of one render target: the production replay with literal Metal shaders, read back on the GPU.
-// DM_NVN_LAZY_CLEAR_WIDE: a clear waiting for its pass waits across texture binds, counters and a dispatch that touches none of its textures (one pass, the clear as its load action),
-// and lands before a dispatch that samples it (the dispatch reads the cleared colour). DM_NVN_CS_HOIST_WIDE: a dispatch between two draws of one pass, with occlusion queries around them,
+// A clear waiting for its pass, with a texture bind and an independent dispatch before the pass, and with a dispatch that samples it (the dispatch reads the cleared colour).
+// DM_NVN_CS_HOIST_WIDE: a dispatch between two draws of one pass, with occlusion queries around them,
 // runs ahead of the pass (one pass), also an indirect one; one that samples the colour attachment the first draw wrote stays between them (two passes, it reads the draw's colour).
-// DM_NVN_EMPTY_SUB: a submission with no GPU work completes in order without a command buffer. DM_NVN_CUT_DISPATCH: a dispatch that ends a draw pass commits a segment.
+// DM_NVN_EMPTY_SUB (with DM_NVN_MTLQ2=0): a submission with no GPU work completes in order without a command buffer. DM_NVN_CUT_DISPATCH: a dispatch that ends a draw pass commits a segment.
 // DM_NVN_ALIAS_DIRTY: a word written through one chunk of a large pool and read through another after a pass that writes nothing.
 // The expectations follow the switches, so the check target runs it with each of them off and on.
 #import <Foundation/Foundation.h>
@@ -78,15 +78,13 @@ static void compute(chain *c, const prog_t *q, int indirect) {
     emit(c,OP_DISPATCH,&d,sizeof d);
 }
 static void clears(void) {
-    int wide=cpd_on(); printf("DM_NVN_LAZY_CLEAR_WIDE %d, lazy clears %d\n",wide,lc_on());
+    printf("lazy clears %d\n",lc_on());
     tex_t t=texture(), other=texture(), unrelated=texture(); mtl_reg_tex(601,&t,NULL); mtl_reg_tex(602,&unrelated,NULL);
     for(int lazy=0;lazy<2;lazy++) {
         // The clear waits (lazy: in a group, after another target was set; else as the open targets' pending clear), a texture bind and an independent dispatch come before its pass
         chain c={0}; rt(&c,&t); clear_blue(&c); if(lazy) { rt(&c,&other); bind_tex(&c,1,602); }
         *(uint32_t *)mem=0; compute(&c,&cw,0); rt(&c,&t); bind(&c,&pg,3); scissor(&c,0,4); triangle(&c);
-        uint64_t landed=g_lc_landed; uint64_t passes=execute(&c);
-        CHECK(lazy?"lazy clear: one pass when it waits across the bind and the dispatch":"pending clear: one pass when it waits across the dispatch",!lc_on() || passes==(wide?1u:2u));
-        CHECK("no clear-only pass with the switch",!wide || !lc_on() || g_lc_landed==landed);
+        execute(&c);
         CHECK("the dispatch ran",*(uint32_t *)mem==73);
         CHECK("left half drawn red, right half the clear's blue",halves(&t,RED,BLUE));
     }
@@ -96,9 +94,6 @@ static void clears(void) {
     CHECK("a dispatch sampling the cleared texture: the clear lands first (two passes)",passes==2);
     CHECK("that dispatch read the cleared blue",*(uint32_t *)mem==0xffff0000u);
     CHECK("left half drawn red, right half blue",halves(&t,RED,BLUE));
-    CHECK("cpd_free refuses the sampling dispatch",({ reset(); R.has_rt=1; R.rt.n=1; R.rt.color[0]=&t; R.clear_c[0]=1; S.tex[5][0]=601; p_dispatch d={.x=1,.y=1,.z=1}; !cpd_free(prog_get(&cr)->sh[5],&d); }));
-    CHECK("cpd_free takes the writing dispatch",({ S.ssbo[5][0]=(typeof(S.ssbo[5][0])){.addr=(uint64_t)mem,.size=4}; p_dispatch d={.x=1,.y=1,.z=1}; cpd_free(prog_get(&cw)->sh[5],&d); }));
-    CHECK("cpd_free refuses raw global memory",({ NvShader *s=prog_get(&cw)->sh[5]; s->rf.b[1]=(nvn_rbind){.kind=NVN_RB_GMEM}; s->rf.nb=2; p_dispatch d={.x=1,.y=1,.z=1}; int r=!cpd_free(s,&d); s->rf.nb=1; r; }));
     reset();
 }
 static void hoists(void) {
@@ -114,11 +109,10 @@ static void hoists(void) {
         CHECK("the dispatch ran",*(uint32_t *)mem==73);
         CHECK("both halves drawn red",halves(&t,RED,RED));
     }
-    // The pass begins with a clear: the dispatch moves ahead of it only when the clear can wait across it too (both switches), and the clear is the pass's load action either way
+    // The pass begins with a clear
     { chain c={0}; rt(&c,&t); clear_blue(&c); bind(&c,&pg,3); scissor(&c,0,4); query(&c,qa); triangle(&c);
       *(uint32_t *)mem=0; compute(&c,&cw,0); bind(&c,&pg,3); scissor(&c,0,4); query(&c,qa+16); triangle(&c);
-      uint64_t moved=g_csh_moved; uint64_t passes=execute(&c); int expect=cshoist_on() && wide && cpd_on();
-      CHECK("a pass that begins with a clear: the dispatch moves only with both switches",g_csh_moved-moved==(uint64_t)expect && passes==(expect?1u:2u));
+      execute(&c);
       CHECK("the dispatch ran",*(uint32_t *)mem==73);
       CHECK("left half red, right half the clear's blue",halves(&t,RED,BLUE)); }
     // The dispatch samples the colour attachment the first draw wrote: it stays between the draws and reads red
@@ -132,7 +126,7 @@ static void hoists(void) {
 // DM_NVN_EMPTY_SUB: a submission with only an event signal after one with GPU work. With the switch it is not committed; its fence completes through the shared event's listener (no
 // waiter runs it here: the test polls the completed fence), after the work before it, and its event write is visible then
 static void empty_subs(void) {
-    int on=empty_sub_on(); printf("DM_NVN_EMPTY_SUB %d\n",on);
+    int on=empty_sub_on() && !q2_active_sub(); printf("DM_NVN_EMPTY_SUB %d\n",on);
     for(int k=0;k<12;k++) {   // the next submission records into the command buffer the empty one began; enough rounds for the allocators to be reset and reused
         chain a={0}; *(volatile uint32_t *)mem=0; compute(&a,&cw,0); emit(&a,OP_END,NULL,0);
         reset(); mtl_sub_begin(); mtl_exec(a.p); uint64_t f1=mtl_sub_commit();

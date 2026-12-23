@@ -25,7 +25,7 @@ BASELINE = {
     'dm/gfx/nvn/nvn_mtl.m': {"'geometry'": 3, "'img'": 1, "'tex'": 1, '0x100': 2, '0x1000': 2},
     'dm/gfx/nvn/nvn_refl.m': {"'c1'": 1},
     'dm/gfx/nvn/nvn_refl.h': {},
-    'dm/gfx/nvn/nvn_obj.h': {'0x100': 1},
+    'dm/gfx/nvn/nvn_obj.h': {},
     'dm/gfx/tools/dmsh_build.py': {"'c1'": 4, "'geometry'": 3, "'img'": 1, "'tex'": 1, '0x100': 2},
     'dm/gfx/tools/dmsh_fetch.py': {},
     'dm/gfx/tools/dmsh_rewrite.py': {},
@@ -85,12 +85,15 @@ class Header(unittest.TestCase):
         self.assertLessEqual(a.C0_DISPATCH + 12, a.C0_CS_UBO)
         bases = sorted((a.C0_SSBO_VS, a.C0_SSBO_CS, a.C0_SSBO_GS, a.C0_SSBO_PS))
         for lo, hi in zip(bases, bases[1:]): self.assertLessEqual(lo + a.C0_ROW * a.C0_SSBO_SLOTS, hi, 'storage buffer tables overlap')
+        self.assertEqual(a.C0_SSBO_DS, a.C0_SSBO_CS, 'domain and compute stages share c0 offset 0x310 in separate pipelines')
         self.assertLessEqual(bases[-1] + a.C0_ROW * a.C0_SSBO_SLOTS, a.C0_POINT_SIZE)
         # The task and mesh tables sit where Mario Kart World's shaders read them, past the graphics stages' single words (issue #1186: at 0x610 / 0x710 every task and mesh draw read the dummy buffer)
         self.assertEqual((a.C0_SSBO_TS, a.C0_SSBO_MS), (0x670, 0x770))
         self.assertLessEqual(a.C0_BASE_INSTANCE + 4, a.C0_SSBO_TS)
         self.assertEqual(a.C0_SSBO_TS + a.C0_ROW * a.C0_SSBO_SLOTS, a.C0_SSBO_MS)
-        self.assertLessEqual(a.C0_SSBO_MS + a.C0_ROW * a.C0_SSBO_SLOTS, a.DRV_SIZE)
+        self.assertLessEqual(a.C0_SSBO_MS + a.C0_ROW * a.C0_SSBO_SLOTS, a.C0_MESH_DIM)
+        self.assertLessEqual(a.C0_MESH_DIM + 12, a.C0_AS)
+        self.assertLessEqual(a.C0_AS + 8 * a.C0_AS_SLOTS, a.DRV_SIZE)
 
 
 class Build(unittest.TestCase):
@@ -99,11 +102,11 @@ class Build(unittest.TestCase):
         ns: dict[str, Any] = dict(vars(dmsh_reflect))
         self.assertEqual((ns['TEX_BASE'], ns['IMG_BASE'], ns['IMG_SLOTS'], ns['SEPTEX_BASE'], ns['SEPTEX_SLOT0'], ns['SAMP_BASE']),
                          (abi.C2_TEX, abi.C2_IMG, abi.C2_IMG_SLOTS, abi.C2_SEPTEX, abi.SEPTEX_SLOT0, abi.C2_SAMP))
-        self.assertEqual(ns['SSBO'], {'vs': abi.C0_SSBO_VS, 'cs': abi.C0_SSBO_CS, 'gs': abi.C0_SSBO_GS, 'ps': abi.C0_SSBO_PS, 'ts': abi.C0_SSBO_TS, 'ms': abi.C0_SSBO_MS})
+        self.assertEqual(ns['SSBO'], {'vs': abi.C0_SSBO_VS, 'ds': abi.C0_SSBO_DS, 'cs': abi.C0_SSBO_CS, 'gs': abi.C0_SSBO_GS, 'ps': abi.C0_SSBO_PS, 'ts': abi.C0_SSBO_TS, 'ms': abi.C0_SSBO_MS})
         self.assertEqual(ns['DRV_FILL'][2][-1], (abi.C2_SAMP, abi.C2_SAMP + abi.C2_ROW * abi.C2_SEP_SLOTS))
 
     def test_every_kind_is_written_by_the_build(self):
-        build = [REPO / 'dm/gfx/tools' / f for f in ('dmsh_build.py', 'dmsh_reflect.py', 'dmsh_rewrite.py', 'dmsh_entry.py')]   # the build and the modules that write its reflection
+        build = [REPO / 'dm/gfx/tools' / f for f in ('dmsh_build.py', 'dmsh_reflect.py', 'dmsh_rewrite.py', 'dmsh_entry.py', 'dmsh_rt_compile.py')]   # the build and the modules that write its reflection
         for p in build[:3]: self.assertRegex(p.read_text(), r'(?m)^import .*\bdmsh_abi as abi\b', p.name)   # dmsh_entry.py writes no binding
         src = ''.join(p.read_text() for p in build)
         unused = [k for k in abi.VALUES if k.startswith('KIND_') and f'abi.{k}' not in src]
@@ -136,14 +139,20 @@ class Host(unittest.TestCase):
         assert m, 'Program.cs C2HandleWords line not found'
         self.assertEqual(int(m.group(1)), abi.C2_SEP_SLOTS)
         self.assertEqual(abi.C2_ROW, 8)
+        be = (REPO / 'dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Translation/Optimizations/BindlessElimination.cs').read_text()
+        be_vals = {n: int(v, 0) for n, v in re.findall(r'private const int (Nvn(?:HandleStride|CombinedTexBase|SeparateTexBase|SeparateSamplerBase)) = (\w+);', be)}
+        self.assertEqual(be_vals, {'NvnHandleStride': abi.C2_ROW, 'NvnCombinedTexBase': abi.C2_TEX, 'NvnSeparateTexBase': abi.C2_SEPTEX, 'NvnSeparateSamplerBase': abi.C2_SAMP})
 
     def test_uniform_bounds_agree(self):   # the translator's tables (Ryujinx Constants.cs) are the banks and the slots the host fills (nvn_mtl.m NVN_RB_CBSIZE, TBIAS, SBLEN)
         src = (REPO / 'dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Constants.cs').read_text()
         got = {n: int(v) for n, v in re.findall(r'public const int (Nx\w+) = (\d+);', src)}
         self.assertEqual(got, {'NxFirstUniformSlot': 3, 'NxUniformSlots': abi.CBSIZE_SLOTS, 'NxUniformSizesBank': abi.CBSIZE_BANK,
+                               'NxComputeUniformBase': abi.C0_CS_UBO, 'NxComputeUniformStride': abi.C0_ROW, 'NxComputeUniformSlots': abi.C0_CS_UBO_SLOTS,
+                               'NxComputeStorageBase': abi.C0_SSBO_CS, 'NxComputeStorageStride': abi.C0_ROW, 'NxComputeStorageSlots': abi.C0_SSBO_SLOTS,
                                'NxBufferImageBiasBank': abi.TBIAS_BANK, 'NxBufferImageBiases': abi.TBIAS_SLOTS,
                                'NxStorageLengthsBank': abi.SBLEN_BANK, 'NxStorageLengthSlots': abi.SBLEN_SLOTS})
         self.assertIn('TranslationFlags.MetalStorageBounds', (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text())
+        self.assertIn('TranslationFlags.MetalFirstStore', (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text())
         self.assertEqual(len({abi.CBSIZE_BANK, abi.TBIAS_BANK, abi.SBLEN_BANK, abi.PUSH_BANK}), 4, 'each table has a bank of its own')
         self.assertEqual(abi.CBSIZE_SLOTS, 16 - 3 + 1, 'uniform slots c[3] to c[16], as dmsh_build.py reflects them')
         self.assertIn('TranslationFlags.MetalUniformBounds', (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text())

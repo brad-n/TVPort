@@ -145,12 +145,12 @@ int main(int argc, char **argv) { @autoreleasepool {
         fill(th, 1, ^uint8_t(NSUInteger i) { (void)i; return 0x41; });
         uint64_t c0 = g_rl_n[RL_CARRIED], f0 = atomic_load(&g_cur_frame);
         MTLRenderPassColorAttachmentDescriptor *a = [MTLRenderPassColorAttachmentDescriptor new];
-        atomic_store(&g_cur_frame, f0 + 1); attach(a, &u, NULL, 0);   // the panel: written once
+        atomic_store(&g_cur_frame, f0 + 1); attach(a, &u, NULL, 0, 1);   // the panel: written once
         id<MTLTexture> at = nil;
         for (int f = 0; f <= RL_FB; f++) {
             atomic_store(&g_cur_frame, f0 + 2 + f);
             os_unfair_lock_lock(&g_rmu); tex_fast_rid(951, NULL); tex_fast_rid(952, NULL); os_unfair_lock_unlock(&g_rmu);   // read, with the frame before's content
-            attach(a, &h, NULL, 0); at = a.texture;   // written again
+            attach(a, &h, NULL, 0, 1); at = a.texture;   // written again
             if (f == RL_FB - 2) CHECK(lossy(at) == want, "not yet: fewer than RL_FB frames each");
         }
         mtl_sub_commit(); mtl_drain(); CHECK(!mtl_last_commit_error(), "the copy completes without GPU error"); mtl_sub_begin();

@@ -44,7 +44,7 @@ static void lg_shared(void) { @autoreleasepool {
     uint64_t n_[4] = {0}, b_[4] = {0}, in_[4] = {0}, ib_[4] = {0}, *n = n_, *b = b_, *in = in_, *ib = ib_; lg_group og_[LG_GROUPS], *og = og_; __block int nog = 0;   // n/b: held, ghost, pinned, unreferenced; in/ib: the unreferenced by lg_idle_class
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC), fence = atomic_load(&g_fence);
     CFMutableSetRef heaps = CFSetCreateMutable(NULL, 0, NULL);
-    pthread_mutex_lock(&g_smu);
+    os_unfair_lock_lock(&g_smu);
     own_alias_each_seen_locked(^(const alias_key *k, id o, uint64_t seen) {   // the sharing table's entries (nvn_owner.m)
         (void)k; const void *v = (__bridge const void *)o;
         uint64_t z = lg_tex_bytes(o, heaps);
@@ -56,7 +56,7 @@ static void lg_shared(void) { @autoreleasepool {
             lg_add(og, &nog, (uint64_t)MIN(t.width, 65535u) << 48 | (uint64_t)MIN(t.height, 65535u) << 32 | (uint64_t)MIN(t.arrayLength * t.depth, 255u) << 24 | ((uint32_t)t.pixelFormat & 0xffff), z); }
     });
     uint64_t swept_n = g_alias_swept, swept_b = g_alias_swept_b, taken = own_alias_stats_locked().taken;
-    pthread_mutex_unlock(&g_smu);
+    os_unfair_lock_unlock(&g_smu);
     CFSetRemoveAllValues(heaps);
     uint64_t dq_n = 0, dq_b = 0, dr_n = 0;
     pthread_mutex_lock(&g_deferred_mu);
@@ -124,7 +124,7 @@ static void lh_tally(NSArray *live, lh_tot *T) { @autoreleasepool {
     for (unsigned i = 0; i < g_rh_n; i++) { uintptr_t k = (uintptr_t)g_rh[i].heap, j = (uintptr_t)nvn_hm_get(&s.hm, &k); if (j) s.e[j - 1].holder = LH_WAIT; }
     os_unfair_lock_unlock(&g_rh_lk);
     uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC), fence = atomic_load(&g_fence);
-    os_unfair_lock_lock(&g_rmu); pthread_mutex_lock(&g_smu);
+    os_unfair_lock_lock(&g_rmu); os_unfair_lock_lock(&g_smu);
     {   // the sharing table: each texture in a heap of the set by who holds it; the live ones' serials, for their texture IDs' last bindings
         typedef struct { void *o; alias_key k; uint64_t lu; } lh_live;
         __block lh_live *lv = NULL; __block uint32_t nl = 0, cl = 0; __block nvn_hmap li = {.klen = sizeof(uintptr_t)};   // live texture → index + 1
@@ -160,7 +160,7 @@ static void lh_tally(NSArray *live, lh_tot *T) { @autoreleasepool {
         own_pins_each_locked(^(uint64_t ser, id o) { (void)ser; lh_mark(sp, o, LH_PIN); });
         own_waiting_each_locked(^(id o) { lh_mark(sp, o, LH_RETIRE); });
     }
-    pthread_mutex_unlock(&g_smu); os_unfair_lock_unlock(&g_rmu);
+    os_unfair_lock_unlock(&g_smu); os_unfair_lock_unlock(&g_rmu);
     for (int c = 0;; c += 2048) {   // the texture IDs' cached views and stand-ins, under g_rmu a few thousand IDs at a time (the replay takes it at every binding)
         os_unfair_lock_lock(&g_rmu); int end = MIN(c + 2048, g_ntreg);
         for (int i = c; i < end; i++) { treg_t *r = &g_treg[i]; if (!r->ok) continue;
@@ -210,7 +210,7 @@ static void lg_dump(void) { @autoreleasepool {
     lg_group rt[LG_GROUPS], sm[LG_GROUPS]; int nrt = 0, nsm = 0;
     uint64_t rt_n = 0, rt_b = 0, st_n[3] = {0}, st_b[3] = {0}, buf_n = 0, buf_b = 0, heap_n = 0, heap_b = 0, other_n = 0, other_b = 0;   // st: ASTC, BC, other sampled
     uint64_t ob_n = 0, ob_b = 0, hk_n[4] = {0}, hk_b[4] = {0};   // ob: textures over buffers and the memory of those buffers the set does not hold (once each); hk: heaps by label (dm.rt, dm.image, dm.sparse, other)
-    pthread_mutex_lock(&g_res_mu); NSArray *live = g_res_objects.allObjects; pthread_mutex_unlock(&g_res_mu);
+    os_unfair_lock_lock(&g_res_mu); NSArray *live = g_res_objects.allObjects; os_unfair_lock_unlock(&g_res_mu);
     CFMutableSetRef inset = CFSetCreateMutable(NULL, 0, NULL), obufs = CFSetCreateMutable(NULL, 0, NULL);
     for (id a in live) CFSetAddValue(inset, (__bridge const void *)a);
     for (id a in live) {
@@ -231,16 +231,15 @@ static void lg_dump(void) { @autoreleasepool {
         else { other_n++; other_b += sz; }
     }
     CFRelease(inset); CFRelease(obufs);
-    // The chunks of a large pool overlap (BIG_MIN), and a replaced chunk stays in the set beside the longer one (g_old_res): the resident pool buffers' lengths count shared pages more than once,
+    // The chunks of a large pool overlap (BIG_MIN): the resident pool buffers' lengths count shared pages more than once,
     // and the residency budget counts those lengths. distinct_b is the memory they cover
-    uint64_t pool_n = 0, pool_b = 0, poolres_n = 0, poolres_b = 0, dead_n = 0, dead_b = 0, oldres_n = 0, oldres_b = 0, distinct_b = 0, pin_n = 0, pin_b = 0, pin_big = 0, pin_old = 0;   // pin: textures made on the buffer (pool_pin_buf); pin_big: chunks of a large pool among them
-    @autoreleasepool { pthread_mutex_lock(&g_mu);
-        lg_rng *rr = malloc((size_t)(g_npool + g_n_old_res + 1) * sizeof *rr); int nr = 0;
+    uint64_t pool_n = 0, pool_b = 0, poolres_n = 0, poolres_b = 0, dead_n = 0, dead_b = 0, distinct_b = 0, pin_n = 0, pin_b = 0, pin_big = 0;   // pin: textures made on the buffer (pool_pin_buf); pin_big: chunks of a large pool among them
+    @autoreleasepool { os_unfair_lock_lock(&g_mu);
+        lg_rng *rr = malloc((size_t)(g_npool + 1) * sizeof *rr); int nr = 0;
         for (int i = 0; i < g_npool; i++) { uint64_t n = g_pools[i].hi - g_pools[i].lo; pool_n++; pool_b += n; if (g_pools[i].res && g_pools[i].buf) { uint64_t l = g_pools[i].buf.length; poolres_n++; poolres_b += l; if (rr) rr[nr++] = (lg_rng){g_pools[i].base, g_pools[i].base + l}; }
             if (g_pools[i].pin) { pin_n++; pin_b += g_pools[i].buf.length; pin_big += g_pools[i].reach != REACH_END || g_pools[i].end != g_pools[i].hi; } }
-        for (int k = 0; k < g_n_old_res; k++) { id<MTLBuffer> b = g_old_res[k].buf; uintptr_t a = (uintptr_t)b.contents; oldres_n++; oldres_b += b.length; pin_old += g_old_res[k].pin != 0; if (rr) rr[nr++] = (lg_rng){a, a + b.length}; }
         for (id<MTLBuffer> b in g_dead_pools) { dead_n++; dead_b += b.length; }
-        pthread_mutex_unlock(&g_mu);
+        os_unfair_lock_unlock(&g_mu);
         if (rr) { qsort(rr, (size_t)nr, sizeof *rr, lg_rng_cmp); uintptr_t end = 0; for (int i = 0; i < nr; i++) { uintptr_t a = rr[i].a > end ? rr[i].a : end; if (rr[i].b > a) distinct_b += rr[i].b - a; if (rr[i].b > end) end = rr[i].b; } free(rr); } }
     os_unfair_lock_lock(&g_rh_lk); unsigned rh_n = g_rh_n; uint64_t rh_b = g_rh_bytes; os_unfair_lock_unlock(&g_rh_lk);
     uint64_t up_b = 0, up_n = 0; for (unsigned s = 0; s < 3; s++) { if (g_up_slot_blk[s]) { up_b += g_up_slot_blk[s].length; up_n++; } if (g_up_slot_over[s]) { up_b += g_up_slot_over[s].length; up_n++; } }
@@ -267,12 +266,12 @@ static void lg_dump(void) { @autoreleasepool {
         for (int i = 0; i < nl && i < 6; i++) { char fb[16]; uint64_t k = lg[i].key;
             MLOG("[ledger]   lossy render targets %llux%llu x%llu %s: %u, %.0f MB", (unsigned long long)(k >> 48), (unsigned long long)(k >> 32 & 0xffff), (unsigned long long)(k >> 24 & 0xff), lg_fmt((uint32_t)(k & 0xffff), fb, sizeof fb), lg[i].n, lg[i].bytes / M); }
     }
-    MLOG("[ledger]   buffers in the set %llu, %.0f MB (of them resident pool buffers %llu, %.0f MB, and replaced chunks %llu, %.0f MB: %.0f MB of distinct memory); heaps %llu, %.0f MB; other objects %llu, %.0f MB",
-         (unsigned long long)buf_n, buf_b / M, (unsigned long long)poolres_n, poolres_b / M, (unsigned long long)oldres_n, oldres_b / M, distinct_b / M, (unsigned long long)heap_n, heap_b / M, (unsigned long long)other_n, other_b / M);
+    MLOG("[ledger]   buffers in the set %llu, %.0f MB (of them resident pool buffers %llu, %.0f MB: %.0f MB of distinct memory); heaps %llu, %.0f MB; other objects %llu, %.0f MB",
+         (unsigned long long)buf_n, buf_b / M, (unsigned long long)poolres_n, poolres_b / M, distinct_b / M, (unsigned long long)heap_n, heap_b / M, (unsigned long long)other_n, other_b / M);
     MLOG("[ledger]   heaps by kind: recycled render targets %llu, %.0f MB; image families %llu, %.0f MB; sparse tiles %llu, %.0f MB; other %llu, %.0f MB; textures over buffers %llu (their memory is the buffers'; buffers outside the set %.0f MB)",
          (unsigned long long)hk_n[0], hk_b[0] / M, (unsigned long long)hk_n[1], hk_b[1] / M, (unsigned long long)hk_n[2], hk_b[2] / M, (unsigned long long)hk_n[3], hk_b[3] / M, (unsigned long long)ob_n, ob_b / M);
-    MLOG("[ledger]   memory pools registered %llu, %.0f MB (resident %llu, %.0f MB; pinned by a texture made on the buffer %llu, %.0f MB, of them large-pool chunks %llu, and replaced chunks %llu); pool buffers freed but alive %llu, %.0f MB; recycled heaps waiting (RH) %u, %.0f MB; upload staging kept %llu blocks, %.0f MB",
-         (unsigned long long)pool_n, pool_b / M, (unsigned long long)poolres_n, poolres_b / M, (unsigned long long)pin_n, pin_b / M, (unsigned long long)pin_big, (unsigned long long)pin_old, (unsigned long long)dead_n, dead_b / M, rh_n, rh_b / M, (unsigned long long)up_n, up_b / M);
+    MLOG("[ledger]   memory pools registered %llu, %.0f MB (resident %llu, %.0f MB; pinned by a texture made on the buffer %llu, %.0f MB, of them large-pool chunks %llu); pool buffers freed but alive %llu, %.0f MB; recycled heaps waiting (RH) %u, %.0f MB; upload staging kept %llu blocks, %.0f MB",
+         (unsigned long long)pool_n, pool_b / M, (unsigned long long)poolres_n, poolres_b / M, (unsigned long long)pin_n, pin_b / M, (unsigned long long)pin_big, (unsigned long long)dead_n, dead_b / M, rh_n, rh_b / M, (unsigned long long)up_n, up_b / M);
     lg_heaps(live);   // the recycled render-target heaps and image families by holder
     if (g_mr_mode > 0) {   // DM_NVN_MEM_RELIEF: its state and what it gave back (read without the submit thread's ordering: a diagnostic's view)
         char b[512]; mr_line(b, sizeof b); uint64_t t = clock_gettime_nsec_np(CLOCK_MONOTONIC), on = g_mr_on_ns + (atomic_load(&g_mr_short) ? t - MIN(t, g_mr_since) : 0), av = atomic_load(&g_mr_avail);
@@ -330,15 +329,15 @@ static void lg_inventory(const char *path) { @autoreleasepool {
     fprintf(f, "src\tkind\tin_set\tbytes\tw_or_len\th_or_used\td_or_alloc\tlayers\tmips\tfmt\ttype\tusage\tstorage\tpurgeable\theap\tlabel\n");
     NSMutableArray *tex = [NSMutableArray array], *src = [NSMutableArray array];
     g_lg_store = [NSMapTable strongToStrongObjectsMapTable];
-    pthread_mutex_lock(&g_smu);   // the tables' objects, retained here (+1 each), read below without the lock
+    os_unfair_lock_lock(&g_smu);   // the tables' objects, retained here (+1 each), read below without the lock
     own_alias_each_locked(^(const alias_key *k, id o) { [g_lg_store setObject:[NSString stringWithFormat:@"storage %llx+%llx", (unsigned long long)k->pool, (unsigned long long)k->off] forKey:o]; });
     void (^take)(id, const char *) = ^(id o, const char *name) {
         if ([o isKindOfClass:[NvPkg class]]) { NvPkg *pk = o; if (pk->tex) { [tex addObject:pk->tex]; [src addObject:@"pkg"]; } if (pk->spare) { [tex addObject:pk->spare]; [src addObject:@"pkg-spare"]; } return; }
         if ([o conformsToProtocol:@protocol(MTLTexture)]) { [tex addObject:o]; [src addObject:@(name)]; } };
     own_each_locked(^(uint64_t ser, id o, int ghost) { (void)ser; take(o, ghost ? "ghost" : "serial"); });
     own_alias_each_locked(^(const alias_key *k, id o) { (void)k; take(o, "shared"); });
-    pthread_mutex_unlock(&g_smu);
-    pthread_mutex_lock(&g_res_mu); NSArray *live = g_res_objects.allObjects; pthread_mutex_unlock(&g_res_mu);
+    os_unfair_lock_unlock(&g_smu);
+    os_unfair_lock_lock(&g_res_mu); NSArray *live = g_res_objects.allObjects; os_unfair_lock_unlock(&g_res_mu);
     CFMutableSetRef seen = CFSetCreateMutable(NULL, 0, NULL), inset = CFSetCreateMutable(NULL, 0, NULL);
     for (id a in live) CFSetAddValue(inset, (__bridge const void *)a);
     for (NSUInteger i = 0; i < tex.count; i++) lg_inv_line(f, seen, inset, tex[i], [src[i] UTF8String]);

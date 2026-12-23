@@ -16,7 +16,8 @@ def area_parts(**globs):
     """use_area, here, emit and stub_site from patch_nso.py, run with the given module globals"""
     tree = ast.parse(SOURCE.read_text())
     body: list[ast.stmt] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('use_area', 'here', 'emit', 'stub_site')]
-    ns = {'struct': __import__('struct'), 'fix': [], 'kinds': {}, 'windows': [], **globs}
+    ns = {'struct': __import__('struct'), 'fix': [], 'kinds': {}, 'windows': [],
+          'check_exefs_conflict': lambda off, length, what: None, 'in_windows': lambda off: False, **globs}   # no exefs patch and no window here
     exec(compile(ast.Module(body=body, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns
 

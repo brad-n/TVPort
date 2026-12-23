@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The translator options every game gets without a profile key (dmsh_build.py XLATE_DEFAULT, xlate_opts; the defaults pass of 2026-11-09): the exact forms on
 (shader_fragw_fold, shader_ftz_cmp, shader_unord_cmp, shader_raw_regs, shader_no_rescale, shader_prmt_runs since 2026-11-15, and dmsh_wide.py's shader_wide_device), shader_raw_loop off, and a profile's 0 or 1
-deciding over the default. Each form's own test checks its output (test_dmsh_fragw.py, test_dmsh_cmp_forms.py, test_dmsh_raw_compact.py, test_dmsh_wide.py)."""
+deciding over the default. Each form's own test checks its output (test_dmsh_fragw.py, test_dmsh_cmp_forms.py, test_dmsh_wide.py)."""
 import ast
 from pathlib import Path
 import unittest

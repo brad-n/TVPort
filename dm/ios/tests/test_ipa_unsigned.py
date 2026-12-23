@@ -1,6 +1,5 @@
 """The unsigned IPA of build_ipa.sh: the game files stay out with DM_COPY_ROMFS=NO, and the executable carries the entitlements in an ad-hoc signature.
 Only the archive step and the signing step run (a stand-in app, no Xcode or game files)."""
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,26 +8,19 @@ import tempfile
 import unittest
 import zipfile
 
-REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ipa_pack_fixture import PACKING, REPO, SCRIPT, SIGNING, run_step
+
+XCODE_ENTITLEMENTS = SCRIPT[SCRIPT.index('# A prepared Xcode project is signed in Xcode'):SCRIPT.index('# DM_COPY_ROMFS=NO also for the prepared project')]
+EVA = 'com.apple.developer.kernel.extended-virtual-addressing'
+
 sys.path.insert(0, str(REPO / 'dm/games'))
 import game
 sys.path.insert(0, str(REPO / 'dm/tools'))
 import romfs_image
 
 GAME = '010015100B514000'
-SCRIPT = (REPO / 'dm/ios/tools/build_ipa.sh').read_text()
-SIGNING = SCRIPT[SCRIPT.index('# The entitlements of an unsigned IPA'):SCRIPT.index('\nP=Payload/DmIOS.app\n')]
-XCODE_ENTITLEMENTS = SCRIPT[SCRIPT.index('# A prepared Xcode project is signed in Xcode'):SCRIPT.index('# DM_COPY_ROMFS=NO also for the prepared project')]
-EVA = 'com.apple.developer.kernel.extended-virtual-addressing'
-PACKING = SCRIPT[SCRIPT.index('\nP=Payload/DmIOS.app\n'):]
-PREAMBLE = 'set -u\nt() { :; }; die() { echo "$*" >&2; exit 1; }\ngp() { python3 "$PROFILE_TOOL" "$GAME" "$1"; }\n'
 CAN_SIGN = sys.platform == 'darwin' and shutil.which('codesign') and shutil.which('cc')
-
-
-def run_step(script, root, **extra):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('DM_') and k not in ('IOS_PULL', 'AOC', 'PSO')}
-    env.update(dict(GAME=GAME, DM=str(root / 'dm'), PROFILE_TOOL=str(REPO / 'dm/games/game.py')), **extra)
-    return subprocess.run(['/bin/bash', '-c', PREAMBLE + script], cwd=root, env=env, capture_output=True, text=True)
 
 
 class UnsignedIpaTests(unittest.TestCase):
@@ -49,7 +41,7 @@ class UnsignedIpaTests(unittest.TestCase):
             self.stand_in(root)
             (root / 'DmIOS.app/executable').write_text('app')
             if image: romfs_image.pack(root / 'romfs', root / 'RomFS.img')
-            result = run_step(PACKING, root, APP=str(root / 'DmIOS.app'), MSL_IOS=str(root / 'shaders'), MSLDIR='b-fixture', ROMFS=str(root / ('RomFS.img' if image else 'romfs')),
+            result = run_step(PACKING, root, GAME, APP=str(root / 'DmIOS.app'), MSL_IOS=str(root / 'shaders'), MSLDIR='b-fixture', ROMFS=str(root / ('RomFS.img' if image else 'romfs')),
                               AOC=str(root / 'aoc'), OUT_IPA=str(root / 'out.ipa'), O=str(root / 'pkg'), DM_APP_VERSION='1.2.1', PKG='v327680', **extra)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with zipfile.ZipFile(root / 'out.ipa') as archive:
@@ -84,6 +76,66 @@ class UnsignedIpaTests(unittest.TestCase):
     def test_slim_ipa_of_a_folder_has_no_identity(self):
         self.assertNotIn('Payload/DmIOS.app/romfs.id', self.pack(DM_COPY_ROMFS='NO'))
 
+    def test_packed_mods_preserve_order_literal_glob_chars_and_skip_stale_app_mods(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            self.stand_in(root)
+            (root / 'DmIOS.app/executable').write_text('app')
+            (root / 'DmIOS.app/mods/stale').mkdir(parents=True)
+            (root / 'DmIOS.app/mods/stale/old.txt').write_text('stale')
+            # Keep a sibling matching the glob pattern "mod [1]" to ensure mod_maps does not expand it.
+            decoy = root / 'mod 1'; decoy.mkdir(); (decoy / 'file.txt').write_text('wrong-glob')
+            mod0 = root / 'mod [1]'; mod0.mkdir(); (mod0 / 'file.txt').write_text('first')
+            mod1 = root / 'mod two'; mod1.mkdir(); (mod1 / 'sub').mkdir(); (mod1 / 'sub/file.txt').write_text('second')
+            overlay = f'{mod0}:{mod1}'
+            for copy_romfs in ('YES', 'NO'):
+                with self.subTest(DM_COPY_ROMFS=copy_romfs):
+                    out = root / f'mods_{copy_romfs}.ipa'
+                    result = run_step(PACKING, root, GAME, APP=str(root / 'DmIOS.app'), MSL_IOS=str(root / 'shaders'), MSLDIR='b-fixture',
+                                      ROMFS=str(root / 'romfs'), AOC=str(root / 'aoc'), OUT_IPA=str(out), O=str(root / 'pkg'),
+                                      DM_APP_VERSION='1.2.1', PKG='v327680', DM_COPY_ROMFS=copy_romfs, DM_IOS_ROMFS_OVERLAY=overlay)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(result.stderr, '')
+                    with zipfile.ZipFile(out) as archive:
+                        names = set(archive.namelist())
+                        self.assertNotIn('Payload/DmIOS.app/mods/stale/old.txt', names)
+                        self.assertEqual(archive.read('Payload/DmIOS.app/mods/000/file.txt'), b'first')
+                        self.assertEqual(archive.read('Payload/DmIOS.app/mods/001/sub/file.txt'), b'second')
+            bad = run_step(PACKING, root, GAME, APP=str(root / 'DmIOS.app'), MSL_IOS=str(root / 'shaders'), MSLDIR='b-fixture',
+                           ROMFS=str(root / 'romfs'), AOC=str(root / 'aoc'), OUT_IPA=str(root / 'missing.ipa'), O=str(root / 'pkg'),
+                           DM_APP_VERSION='1.2.1', PKG='v327680', DM_IOS_ROMFS_OVERLAY=str(root / 'missing'))
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('no mod folder', bad.stderr)
+
+    def test_supplemental_gl_library_is_packed_only_for_nvn_profile_with_gl_capture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.stand_in(root)
+            (root / 'DmIOS.app/executable').write_text('app')
+            gl_dir = root / 'shaders/gl'
+            gl_dir.mkdir()
+            (gl_dir / 'gl_shaders.metallib').write_text('gl-lib')
+            (gl_dir / 'gl_shaders.tsv').write_text('0\tvs\n')
+            profile, empty_profile = root / 'profile', root / 'empty_profile'
+            profile.mkdir(); empty_profile.mkdir()
+            (profile / 'gl_capture.tsv').write_text('0.vert\n')
+            cases = [
+                ('out_gl.ipa', {'GD': str(profile)}, True),
+                ('out_no_capture.ipa', {'GD': str(empty_profile)}, False),
+                ('out_vk.ipa', {'GFXAPI': 'vulkan', 'GD': str(profile)}, False),
+            ]
+            for ipa_name, extra, expect_gl in cases:
+                with self.subTest(ipa=ipa_name, extra=extra):
+                    out = root / ipa_name
+                    result = run_step(PACKING, root, GAME, APP=str(root / 'DmIOS.app'), MSL_IOS=str(root / 'shaders'), MSLDIR='b-fixture',
+                                      ROMFS=str(root / 'romfs'), AOC=str(root / 'aoc'), OUT_IPA=str(out), O=str(root / 'pkg'),
+                                      DM_APP_VERSION='1.2.1', PKG='v327680', **extra)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    with zipfile.ZipFile(out) as archive:
+                        names = set(archive.namelist())
+                    self.assertEqual('Payload/DmIOS.app/msl/gl/gl_shaders.metallib' in names, expect_gl)
+                    self.assertEqual('Payload/DmIOS.app/msl/gl/gl_shaders.tsv' in names, expect_gl)
+
     @unittest.skipUnless(CAN_SIGN, 'needs macOS codesign and a C compiler')
     def test_executable_carries_the_entitlements(self):
         cases = [({}, True), ({'DM_ENTITLEMENTS': ''}, False)]
@@ -93,7 +145,7 @@ class UnsignedIpaTests(unittest.TestCase):
                 (root / 'DmIOS.app').mkdir(); (root / 'pkg').mkdir()
                 (root / 'main.c').write_text('int main(void) { return 0; }\n')
                 subprocess.run(['cc', '-o', str(root / 'DmIOS.app/DmIOS'), str(root / 'main.c')], check=True)
-                result = run_step(SIGNING, root, APP=str(root / 'DmIOS.app'), O=str(root / 'pkg'), **extra)
+                result = run_step(SIGNING, root, GAME, APP=str(root / 'DmIOS.app'), O=str(root / 'pkg'), **extra)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 shown = subprocess.run(['codesign', '-d', '--entitlements', '-', str(root / 'DmIOS.app/DmIOS')], capture_output=True, text=True)
                 self.assertEqual('com.apple.developer.kernel.increased-memory-limit' in shown.stdout + shown.stderr, expected)
@@ -108,7 +160,7 @@ class UnsignedIpaTests(unittest.TestCase):
                 (root / 'DmIOS.app').mkdir(); (root / 'pkg').mkdir()
                 (root / 'main.c').write_text('int main(void) { return 0; }\n')
                 subprocess.run(['cc', '-o', str(root / 'DmIOS.app/DmIOS'), str(root / 'main.c')], check=True)
-                result = run_step(SIGNING, root, GAME=game_id, APP=str(root / 'DmIOS.app'), O=str(root / 'pkg'))
+                result = run_step(SIGNING, root, game_id, APP=str(root / 'DmIOS.app'), O=str(root / 'pkg'))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 shown = subprocess.run(['codesign', '-d', '--entitlements', '-', str(root / 'DmIOS.app/DmIOS')], capture_output=True, text=True)
                 self.assertEqual(EVA in shown.stdout + shown.stderr, expected)
@@ -118,7 +170,7 @@ class UnsignedIpaTests(unittest.TestCase):
         for game_id, expected in (('0400486024DEC000', True), ('010015100B514000', False)):
             with self.subTest(game=game_id), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary); (root / 'Gen').mkdir(); (root / 'Gen/dm.xcconfig').write_text('')
-                result = run_step(XCODE_ENTITLEMENTS, root, GAME=game_id, PREPARE_XCODE='YES', DM_SWITCHTV_GROUP='')
+                result = run_step(XCODE_ENTITLEMENTS, root, game_id, PREPARE_XCODE='YES', DM_SWITCHTV_GROUP='')
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 plist = (root / 'Gen/DmIOS.entitlements').read_text()
                 self.assertEqual(EVA in plist, expected)

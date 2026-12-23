@@ -25,8 +25,60 @@ the production path. The final fixed host also loads it and walks in Argentum.
 
 The NPDM declares no system resource. Startup sets a `0xC9400000`-byte heap
 inside the profile's 4 GB guest reservation. The application pool remains
-`0xCD500000`, with 256 MB each for alias memory and stacks. No game-specific
-rewriter cuts are used. `pad_layout full` supplies both sticks and the D-pad.
+`0xCD500000`, with 256 MB each for alias memory and stacks. `pad_layout full`
+supplies both sticks and the D-pad.
+
+## Frame rate
+
+The profile defaults to 60 fps. Select **30 fps** in the launcher or use
+`DM_FPS_TARGET=30` with the Mac host. `DM_FPS_TARGET=0` leaves the interval to
+the game. Monolith's native interval paces the frame-end wait (`ml::DevGraph::wait`);
+the shared matcher finds the wait, duration getter and setter at different
+addresses in 1.0.0 and 2.1.0. [Monolith's native frame interval](../../../docs/reference/frame-rate.md#monoliths-native-frame-interval)
+
+Unlike Xenoblade Chronicles 3 and Xenoblade Chronicles X: Definitive Edition,
+BF2 does not derive its simulation step from the interval ([#4277](https://github.com/seedds/nxnative/issues/4277)):
+`FieldManager::preUpdate` keeps a fixed `30.0f` nominal rate (`dt = 1/30 s`)
+and skips recomputing `UpdateInfo` unless time-scale changes,
+`SceneView::setTimeScale` feeds renderer/effect consumers on a 30 Hz basis,
+the player camera adds a fixed 1/30-second stick turn once per update, the
+real-time `evt::` cutscene player advances by integer 30 Hz frames, and the
+Tiger! Tiger! minigame updates once per frame. Without scaling those sites,
+running the wait at one vsync doubled gameplay speed at 60 fps.
+
+Two required structural rules shared with standalone Torna fix this at a
+one-vsync interval while leaving `DM_FPS_TARGET=30` / `0` bit-identical to
+stock 30 fps ([timing rules](patches.py)):
+
+- **Simulation, renderer, cutscene and minigame timing (`bf2_simulation_step`):**
+  updates `[FieldManager + 0x14]` to `60.0f` (`30.0f` at 30 fps or during active
+  `EventManager` scenes), refreshes `UpdateInfo` (`raw_dt` / `scaled_dt`) every
+  frame while preserving pause and slow-motion time-scale, halves
+  `SceneView::setTimeScale` (`+0x1c84`, feeding `+0x1c8c` and direct readers),
+  holds active `EventManager` scenes (`[EventManager + 0x1c] & 1`) at two vsyncs
+  (30 fps) in `ml::DevGraph::wait` to keep real-time cutscenes and audio in sync
+  without rewriting 24 `evt::` functions (a deliberate workaround for the
+  game's integer 30 Hz cutscene player), and throttles Tiger! Tiger! to every
+  second frame (matching Switch 2 Edition 3.0.1).
+- **Player camera orbit (`bf2_camera_step`):** halves yaw and pitch after the
+  stick response curve and sensitivity at a one-vsync interval.
+
+Both rules match structurally in 1.0.0 and 2.1.0; if either fails to match a
+build, the rewriter keeps stock timing.
+
+On an Apple M6 Mac (2026-12-21, 2.1.0), live Mac runs verified both modes:
+at `DM_FPS_TARGET=60`, active `EventManager` scenes (title-screen flyover and
+opening cutscene, `EventManager +0x1c = 1`) held 33.23 ms median frame time
+(30.1 fps) with `FieldManager` at `30.0` (`dt = 0.0333333`) and `SceneView`
+`+0x1c84/+0x1c8c` at `1.0/1.0`, then transitioned on gameplay entry
+(`EventManager +0x1c = 0`, King Crustip tutorial) to 16.62 ms median frame time
+(60.1 fps) with `FieldManager` at `60.0` (`dt = 0.0166667`) and `SceneView`
+`+0x1c84/+0x1c8c` at `0.5/0.5`; at `DM_FPS_TARGET=30`, all phases stayed at
+33.24 ms median (`30.0`, `dt = 0.0333333`, `SceneView 1.0/1.0`). Earlier M6
+checks after the King Crustip fight confirmed a full right-stick hold turned
+the camera 3° per update at 30 fps and 1.5° at 60 fps (90°/s). The 1.0.0 base
+executable was verified offline; extended field/town/combat, Tiger! Tiger! and
+later cutscene playtests remain open.
 
 ## Files and shaders
 
@@ -160,6 +212,15 @@ to a visible defect is not established.
 
 ## Validation
 
+- **2026-11-17: recorded viewport-origin regression.** The full 65-second
+  fresh-save route into the King Crustip tutorial passes on main `cc7a9df5`
+  and with the [recording-device origin correction](../../../docs/reference/rendering.md#viewport-origin-belongs-to-the-recording-device)
+  (Apple M6, macOS 27.2, Xcode 27.2). Both reach the route's frame target;
+  screenshots at 46 and 58 seconds have identical perceptual hashes and
+  mean RGB thumbnail differences of 0.07/255. Both run at 30.1 fps with 33.28 ms p99
+  frame time, and there are no new red diagnostics. This checks the game's
+  viewport replay and independent queue raster origin; the cross-device
+  movie case is covered by the synthetic fixture, not by this game's route.
 - Python tool suite: 292 tests pass, 16 skipped. The complete Metal graphics
   suite passes. The queue-origin fixture passes 389 checks in each encoding
   mode, including actual culling, fragment facing and attachment coverage.
@@ -268,3 +329,5 @@ that diagnostic launch did not yet have a shader map configured.
 - [Logic operations through a library of its own](../../../docs/reference/rendering.md#logic-operations-through-a-library-of-its-own): the light probe lists; see [Rendering](#rendering).
 - [Ordering barriers before a draw that writes](../../../docs/reference/rendering.md#ordering-barriers-before-a-draw-that-writes): the skinning draws; see [Rendering](#rendering).
 - [Present thread rescues a silent display link](../../../docs/reference/frame-rate.md#present-thread-rescues-a-silent-display-link): the motion review's windowed timing comparison is confounded by repeated stalls; see [Controller motion review](#controller-motion-review).
+- [LDC's 16-bit immediate: signed beside a register, the address alone](../../../docs/reference/shaders.md#ldcs-16-bit-immediate-signed-beside-a-register-the-address-alone): 76 pixel shaders read c6 at R − 8 to R − 128, the case that keeps the immediate signed beside a register.
+- [Maxwell FMUL / FFMA .FMZ](../../../docs/reference/shaders.md#maxwell-fmul--ffma-fmz): particle compute shaders using `.FMZ` read against the Maxwell instruction encoding (no visible difference observed).

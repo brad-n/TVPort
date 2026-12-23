@@ -14,9 +14,9 @@ enum { MB = 1 << 20, ENTRIES = DMSH_GMEM_MAP_ENTRIES };
 static uint32_t value(uint64_t off) { return 0x5e000000u | (uint32_t)(off / 4); }
 // Resident pool entries over [a, a + n) (no lookup: pool_find would make a chunk)
 static int resident_over(uint64_t a, uint64_t n) {
-    pthread_mutex_lock(&g_mu); int k = 0;
+    os_unfair_lock_lock(&g_mu); int k = 0;
     for (int i = 0; i < g_npool; i++) if (g_pools[i].res && g_pools[i].base < a + n && a < g_pools[i].base + g_pools[i].buf.length) k++;
-    pthread_mutex_unlock(&g_mu); return k;
+    os_unfair_lock_unlock(&g_mu); return k;
 }
 // What a translated storage buffer access does: the shader gets the binding's device address and reads / writes at an offset from it
 static NSString *const SRC = @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -55,7 +55,7 @@ static void raw_read(id<MTLBuffer> map, id<MTLBuffer> log, const uint64_t *addr,
 static int entry_of(id<MTLBuffer> map, uint64_t addr, int *stub) {
     const uint8_t *t = (const uint8_t *)map.contents;
     for (int k = 1; k < ENTRIES; k++) { uint64_t e[2]; memcpy(e, t + (size_t)k * DMSH_GMEM_MAP_ENTRY, sizeof e); if (e[0] == ~0ull) break;
-        if (addr >= e[0] && addr < e[1]) { uint32_t f; memcpy(&f, t + (size_t)k * DMSH_GMEM_MAP_ENTRY + 28, 4); if (stub) *stub = (int)f; return k; } }
+        if (addr >= e[0] && addr < e[1]) { uint32_t f; memcpy(&f, t + (size_t)k * DMSH_GMEM_MAP_ENTRY + 24, 4); if (stub) *stub = (int)f; return k; } }
     return 0;
 }
 static void sub(void) { mtl_sub_begin(); (void)gmem_map(); CHECK("submission completes", mtl_wait(mtl_sub_commit(), 5000000000ull)); }
@@ -77,7 +77,7 @@ int main(void) { @autoreleasepool {
     CHECK("one chunk made", g_npool == pools0 + 1);
     CHECK("the binding's range is resident", resident_over(base + 70 * MB, MB) == 1);
     CHECK("the pool's start is not wired", resident_over(base, 32 * MB) == 0);
-    { pthread_mutex_lock(&g_mu); const pool_ent *p = &g_pools[g_npool - 1]; CHECK("the chunk starts at its stride and holds the range", p->base == base + 64 * MB && p->base + p->buf.length >= base + 71 * MB && p->base + p->buf.length <= base + 96 * MB); pthread_mutex_unlock(&g_mu); }
+    { os_unfair_lock_lock(&g_mu); const pool_ent *p = &g_pools[g_npool - 1]; CHECK("the chunk starts at its stride and holds the range", p->base == base + 64 * MB && p->base + p->buf.length >= base + 71 * MB && p->base + p->buf.length <= base + 96 * MB); os_unfair_lock_unlock(&g_mu); }
     // Unknown extent (length 1) in a small pool: the buffer reaches the pool's end, as its whole buffer did; the GPU writes far past BIG_UNKNOWN's reach from a lookup low in the pool
     void *mb = NULL; uint64_t mo = 0, gpu = 0;
     CHECK("unknown extent found", mtl_gpu_addr(base + 8 * MB + 4, 1, &mb, &mo, &gpu));
@@ -85,8 +85,8 @@ int main(void) { @autoreleasepool {
     { id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder]; [be fillBuffer:(__bridge id<MTLBuffer>)mb range:NSMakeRange(mo + 80 * MB, 4096) value:0xa5]; [be endEncoding]; [cb commit]; [cb waitUntilCompleted];
       CHECK("a write 80 MB past an unknown-extent lookup lands", mem[88 * MB + 4] == 0xa5 && mem[88 * MB + 4095] == 0xa5); }
     // A look that only asks (pool_peek, the walk's statistic) makes no chunk: one made to the pool's end would be what a later binding in that stride takes and wires
-    { pthread_mutex_lock(&g_mu); int np = g_npool, q = pool_peek(base + 40 * MB + 64); CHECK("a peek in a stride with no chunk finds nothing and makes none", q < 0 && g_npool == np);
-      q = pool_peek(base + 70 * MB + 64); CHECK("a peek finds the binding's chunk", q >= 0 && g_pools[q].base == base + 64 * MB); pthread_mutex_unlock(&g_mu); }
+    { os_unfair_lock_lock(&g_mu); int np = g_npool, q = pool_peek(base + 40 * MB + 64); CHECK("a peek in a stride with no chunk finds nothing and makes none", q < 0 && g_npool == np);
+      q = pool_peek(base + 70 * MB + 64); CHECK("a peek finds the binding's chunk", q >= 0 && g_pools[q].base == base + 64 * MB); os_unfair_lock_unlock(&g_mu); }
     // A pool of BIG_MIN answers an unknown extent with one buffer of the whole pool (upstream 34856df4, big_full; it used to be a chunk reaching BIG_UNKNOWN past the address)
     uint8_t *big = mmap(NULL, 640 * MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (big == MAP_FAILED) abort();
     mtl_pool_add(big, 640 * MB); CHECK("the large pool in chunks, not small", g_nbig == 2 && !g_big[1].small);
@@ -103,7 +103,7 @@ int main(void) { @autoreleasepool {
     CHECK("a raw load at a stub reads 0, as before", o1[0] == 0);
     gml_rd_read(log, map, 900);
     CHECK("the read makes the small pool whole", g_big[0].full > 0);
-    { pthread_mutex_lock(&g_mu); const pool_ent *p = &g_pools[g_big[0].full - 1]; CHECK("its whole entry spans the pool", p->base == base && p->base + p->buf.length == base + 96 * MB); pthread_mutex_unlock(&g_mu); }
+    { os_unfair_lock_lock(&g_mu); const pool_ent *p = &g_pools[g_big[0].full - 1]; CHECK("its whole entry spans the pool", p->base == base && p->base + p->buf.length == base + 96 * MB); os_unfair_lock_unlock(&g_mu); }
     mtl_sub_begin(); id<MTLBuffer> map2 = gmem_map(); CHECK("submission completes", mtl_wait(mtl_sub_commit(), 5000000000ull));
     CHECK("a new table", map2 != map);
     CHECK("the read address is resident now", entry_of(map2, r1, &stub) && !stub);
@@ -119,7 +119,7 @@ int main(void) { @autoreleasepool {
     mtl_sub_begin(); id<MTLBuffer> map3 = gmem_map(); (void)gml_take(map3, 1); CHECK("submission completes", mtl_wait(mtl_sub_commit(), 5000000000ull));
     int want = entry_of(map3, (uint64_t)(uintptr_t)m2 + 20 * MB, &stub); CHECK("its window has an entry", want > 0);
     id<MTLBuffer> w = [g_dev newBufferWithLength:GML_BYTES options:MTLResourceStorageModeShared]; ((uint32_t *)w.contents)[want / 32] = 1u << (want % 32);
-    gml_read(w, map3, 0, 0);
+    gml_read(w, map3, 0, 0, nil);
     CHECK("a raw store makes it whole", g_big[k2].full > 0);
     // A pool under 32 MB is one buffer
     uint8_t *s = mmap(NULL, 24 * MB, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (s == MAP_FAILED) abort();

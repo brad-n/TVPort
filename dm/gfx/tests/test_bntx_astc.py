@@ -147,7 +147,7 @@ def zstd_compress(d):
 
 class NvnTexdesc(ctypes.Structure):   # nvn_texdesc, dm/gfx/nvn/nvn_tex.h
     _fields_ = [('target', ctypes.c_int), ('format', ctypes.c_int), ('flags', ctypes.c_int), ('samples', ctypes.c_int), ('width', ctypes.c_uint32), ('height', ctypes.c_uint32),
-                ('depth', ctypes.c_uint32), ('levels', ctypes.c_uint32), ('stride', ctypes.c_uint32), ('pkg_layout', ctypes.c_int)]
+                ('depth', ctypes.c_uint32), ('levels', ctypes.c_uint32), ('stride', ctypes.c_uint32), ('pkg_layout', ctypes.c_uint16), ('gob_order', ctypes.c_uint16)]   # gob_order: the order inside a GOB (0 the Switch's, 1 the Switch 2's)
 
 
 PLANE_FN = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_size_t)
@@ -224,7 +224,7 @@ class PrebuildTests(unittest.TestCase):
             if t.fmt not in NVN: continue
             formats = [t.nvn] + ([0x41] if t.fmt == 0x1a01 else [])
             for fmt in formats:
-                d = NvnTexdesc(t.target, fmt, 0, 1, t.w, t.h, t.depth, t.mips, 0, t.pkg + 1)
+                d = NvnTexdesc(t.target, fmt, 0, 1, t.w, t.h, t.depth, t.mips, 0, t.pkg + 1, ctypes.c_int.in_dll(L, 'nvn_gob_switch2').value)
                 storage = ctypes.create_string_buffer(t.storage(L))
                 seen = []
                 skip = L.nvn_bc_skip_levels(ctypes.byref(d), cap)

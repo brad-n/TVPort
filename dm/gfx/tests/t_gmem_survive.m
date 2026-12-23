@@ -10,7 +10,7 @@ uint64_t now_ns(void) { return bp_now(); }
 static int checks, failed;
 #define CHECK(label, c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); } } while (0)
 enum { NP = 8, PSZ = 512 << 10 };
-static int resident(const void *mem) { pthread_mutex_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; pthread_mutex_unlock(&g_mu); return r; }
+static int resident(const void *mem) { os_unfair_lock_lock(&g_mu); int i = pool_find((uint64_t)(uintptr_t)mem, 1), r = i >= 0 && g_pools[i].res; os_unfair_lock_unlock(&g_mu); return r; }
 static void touch_sub(void *mem) { void *b; uint64_t o; mtl_sub_begin(); mtl_addr((uint64_t)(uintptr_t)mem, 16, &b, &o); mtl_sub_commit(); mtl_wait_at(atomic_load(&g_fence), UINT64_MAX, WS_SYNC); }
 static void raw_subs(int n) { for (int i = 0; i < n; i++) { mtl_sub_begin(); (void)gmem_map(); mtl_sub_commit(); mtl_wait_at(atomic_load(&g_fence), UINT64_MAX, WS_SYNC); } }   // a raw-memory draw in every submission
 int main(void) { @autoreleasepool {
@@ -23,7 +23,7 @@ int main(void) { @autoreleasepool {
     int all = 1; for (int i = 0; i < NP; i++) all &= resident(d[i]);
     CHECK("all pools resident", all);
     // learned mode: pools 0 and 1 are the oldest looked up, but loads read their stubs (want), so the table lists them resident and nothing else (the others are wired by lookups only)
-    pthread_mutex_lock(&g_mu); for (int i = 0; i < 2; i++) { int k = pool_find((uint64_t)(uintptr_t)d[i], 1); g_pools[k].want = 1; g_pools[k].rd = 1ull << 40; } pthread_mutex_unlock(&g_mu);
+    os_unfair_lock_lock(&g_mu); for (int i = 0; i < 2; i++) { int k = pool_find((uint64_t)(uintptr_t)d[i], 1); g_pools[k].want = 1; g_pools[k].rd = 1ull << 40; } os_unfair_lock_unlock(&g_mu);
     atomic_fetch_add(&g_gmem_stale, 1);
     raw_subs(2);   // the first table: it makes the page of zeros the stubs point into resident
     uint64_t z = PSZ;

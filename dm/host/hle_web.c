@@ -1,7 +1,8 @@
 // nn::web offline HTML pages: the pages a game ships in its HtmlDocument NCA (nx_extract --html), shown by the web applet over the game. On the host a web view of the front end
 // (web_apple.m: WKWebView on the Mac and the iPhone) shows them over the game picture, with the Switch browser's JavaScript extension (window.nx: content messages both ways, the
 // footer's buttons) and the controller as the page reads it (navigator.getGamepads and key events). The page ends when it goes to its callback URL (http://localhost/ by default:
-// exit reason 3 with that URL as the last URL), when the default B goes back from its first page (reason 1), when it calls nx.endApplet (reason 0) or when the game asks (reason 2).
+// exit reason 3 with that URL as the last URL), when the default B goes back from its first page (reason 1), when it calls nx.endApplet (reason 0), when it calls window.close()
+// (reason 4) or when the game asks (reason 2).
 // While a page is shown it holds the input (dm_input_hold): the game reads nothing, as an application out of focus.
 // Pages: in DM_HTML (default: the folder "html" beside the RomFS folder), in its html-document folder or in html<n>/html-document (one folder per HtmlDocument NCA, as nx_extract
 // writes them). Without the page, or without a web view (a windowless run), the stand-in of before answers: the page loads at once, sends one empty content message and closes when
@@ -65,6 +66,9 @@ __attribute__((weak)) void front_web_shot(const char *path) { (void)path; }
 #endif
 
 // One page at a time, as the applet. state: 0 none, 1 started (loading or loaded, hidden), 2 shown, 3 ended (the exit event is signalled, WaitForExit takes the result)
+// Only an asynchronous session exposes an SDK event. Synchronous callers wait on
+// g_web_cv alone. In particular, ARM32 SDK code cannot write to a host static.
+static int g_web_async;
 static _Alignas(16) uint8_t g_ev_web[0x100];
 static pthread_mutex_t g_web_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_web_cv = PTHREAD_COND_INITIALIZER;
@@ -83,7 +87,7 @@ static void web_end_locked(uint32_t reason, const char *url) {   // the page end
     g_web_reason = reason; snprintf(g_web_url, sizeof g_web_url, "%s", url ?: "");
     g_web_state = 3;
     if (g_web_held) { g_web_held = 0; dm_input_hold(0); }
-    hle_signal_system_event(g_ev_web);
+    if (g_web_async) hle_signal_system_event(g_ev_web);
     pthread_cond_broadcast(&g_web_cv);
 }
 
@@ -120,6 +124,7 @@ static void web_start(const uint8_t *arg, int sync) {
     dm_web_opts o = {web_tlv_u32(arg, TLV_KEY_REPEAT_DELAY, 0), web_tlv_u32(arg, TLV_KEY_REPEAT_PULSE, 0)};
     pthread_mutex_lock(&g_web_mu);
     if (g_web_state) { front_web_close(); if (g_web_held) dm_input_hold(0); }
+    g_web_async = !sync;
     msg_clear(); g_web_held = 0; g_web_reason = 0; g_web_url[0] = 0; g_web_state = 1;
     g_web_real = web_find(path, dir, sizeof dir) && front_web_open(dir, path, cb, hidden, &o) == 0;
     static int n; if (n++ < 8) {
@@ -134,7 +139,8 @@ static void web_return(void *rv) {   // the ended page's result into the return 
     pthread_mutex_lock(&g_web_mu);
     if (rv) { *(uint64_t *)rv = g_web_reason; snprintf((char *)rv + 8, URL_SIZE, "%s", g_web_url); *(uint64_t *)((char *)rv + 8 + URL_SIZE) = g_web_url[0] ? strlen(g_web_url) + 1 : 0; }
     if (g_web_real) front_web_close();
-    msg_clear(); g_web_state = 0; g_web_real = 0; hle_clear_system_event(g_ev_web);
+    msg_clear(); g_web_state = 0; g_web_real = 0;
+    if (g_web_async) hle_clear_system_event(g_ev_web);
     pthread_mutex_unlock(&g_web_mu);
 }
 static void web_wait_end(void) { pthread_mutex_lock(&g_web_mu); while ((g_web_state == 1 || g_web_state == 2)) pthread_cond_wait(&g_web_cv, &g_web_mu); pthread_mutex_unlock(&g_web_mu); }
@@ -202,7 +208,6 @@ HLE_FORCE("_ZN2nn3web17OfflineWebSession11WaitForExitEPNS0_26OfflineHtmlPageRetu
 // The page as an applet the calling thread waits for (Octopath Traveler 0 imports it): shown at once; without the page the cut of before (fails)
 HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", "offline HTML page in the host's web view, waited for (fails without the page)",
           Result, h_web_Offline, void *rv, const uint8_t *arg) {
-    hle_bind_system_event(g_ev_web, 0); hle_clear_system_event(g_ev_web);
     web_start(arg, 1);
     pthread_mutex_lock(&g_web_mu); int real = g_web_real; pthread_mutex_unlock(&g_web_mu);
     if (!real) { web_return(NULL); LOG("web::ShowOfflineHtmlPage: no page shown (cut)"); return RES_FAIL; }

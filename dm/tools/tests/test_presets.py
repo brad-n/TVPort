@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location('launcher_settings_presets', ROOT / 'dm/games/settings.py')
 settings = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(settings)
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # found from any working folder (run_tool_tests.py runs from the repo's root)
 from test_launcher_settings import conforms
 
 OCARINA, STAR_FOX, MARIO_KART = '0400486024DEC000', '0400E88025B1A000', '0100152000022000'
@@ -91,7 +93,7 @@ class PresetDataTests(unittest.TestCase):
                 self.assertGreater(len(source.split(' ', 1)[1]), 20)
 
     def test_a_bad_table_is_refused(self):
-        for bad, why in [('tv\tFast\t*\tDM_ANISO\t16\tx', 'unknown preset'), ('car\tQuality\t*\tDM_ANISO\t16\tx', 'unknown device'), ('tv\tQuality\t*\tDM_ANISO\t16', '6 columns')]:
+        for bad, why in [('tv\tFast\t*\tDM_NVN_ANISO\t16\tx', 'unknown preset'), ('car\tQuality\t*\tDM_NVN_ANISO\t16\tx', 'unknown device'), ('tv\tQuality\t*\tDM_NVN_ANISO\t16', '6 columns')]:
             with self.subTest(why=why), tempfile.TemporaryDirectory() as tmp:
                 (Path(tmp) / 'presets.tsv').write_text(bad + '\n')
                 with patch.object(settings, 'HERE', Path(tmp)), self.assertRaises(SystemExit) as e: list(settings.preset_rows())
@@ -99,9 +101,9 @@ class PresetDataTests(unittest.TestCase):
 
     def test_a_value_its_row_does_not_take_fails_the_build(self):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / 'presets.tsv').write_text('tv\tQuality\t*\tDM_ANISO\t32\tdm/games/settings.tsv a value no row offers\n')
-            with patch.object(settings, 'HERE', Path(tmp)), self.assertRaises(SystemExit) as e: settings.presets('tv', OCARINA, [{'env': 'DM_ANISO', 'kind': 'choice', 'default': '0', 'options': [['0', 'Auto']]}])
-            self.assertIn('DM_ANISO=32', str(e.exception))
+            (Path(tmp) / 'presets.tsv').write_text('tv\tQuality\t*\tDM_NVN_ANISO\t32\tdm/games/settings.tsv a value no row offers\n')
+            with patch.object(settings, 'HERE', Path(tmp)), self.assertRaises(SystemExit) as e: settings.presets('tv', OCARINA, [{'env': 'DM_NVN_ANISO', 'kind': 'choice', 'default': '0', 'options': [['0', 'Auto']]}])
+            self.assertIn('DM_NVN_ANISO=32', str(e.exception))
 
 
 class WrittenPresetTests(unittest.TestCase):
@@ -109,9 +111,9 @@ class WrittenPresetTests(unittest.TestCase):
         p = by_name(oot('tv'))
         self.assertEqual(list(p), ['Performance', 'Balanced', 'Quality'])
         self.assertEqual(p['Performance'], {'DM_FOLIAGE': 'off', 'DM_GROUND_MIST': 'off', 'DM_REFLECTION_INTERVAL': '8', 'DM_MODEL_LOD': '4', 'DM_SHADOW_CASCADES': '1'})
-        self.assertEqual(p['Quality']['DM_ANISO'], '16')
+        self.assertEqual(p['Quality']['DM_NVN_ANISO'], '16')
         rows = {s['env']: s for s in oot('tv')['settings']}
-        self.assertTrue(all(settings.same(rows[k], v, rows[k]['default']) for k, v in p['Quality'].items() if k != 'DM_ANISO'), 'everything else on (its default)')
+        self.assertTrue(all(settings.same(rows[k], v, rows[k]['default']) for k, v in p['Quality'].items() if k != 'DM_NVN_ANISO'), 'everything else on (its default)')
         self.assertNotIn('DM_RES_SCALE', p['Quality'], 'no resolution scale above 100% on the TV')
 
     def test_every_preset_value_is_a_value_the_games_row_takes(self):
@@ -127,8 +129,8 @@ class WrittenPresetTests(unittest.TestCase):
     def test_a_preset_names_only_what_is_measured(self):
         """Performance does not name the anisotropic filtering, Quality none of the effects: each of those keeps its default"""
         p = by_name(oot('tv'))
-        self.assertNotIn('DM_ANISO', p['Performance'])
-        self.assertEqual(set(p['Quality']), {'DM_ANISO'})
+        self.assertNotIn('DM_NVN_ANISO', p['Performance'])
+        self.assertEqual(set(p['Quality']), {'DM_NVN_ANISO'})
 
     def test_the_default_is_balanced_only_where_balanced_names_nothing(self):
         for device in ('phone', 'mac'):   # nothing measured for a Balanced here: Balanced is the defaults
@@ -147,7 +149,7 @@ class WrittenPresetTests(unittest.TestCase):
         self.assertNotIn('DM_RENDER_SCALE', by_name(oot('mac')).get('Quality', {}))
         self.assertNotIn('DM_RES_SCALE', by_name(oot('mac')).get('Quality', {}), 'Ocarina of Time at 1.5x has an open picture bug')
         mk = by_name(build(MARIO_KART, 'mac', extra={'SETTINGS_MSL': ''})).get('Quality', {})
-        self.assertTrue(mk.get('DM_ANISO') == '16' and mk.get('DM_RES_SCALE') in ('1.5', None))
+        self.assertTrue(mk.get('DM_NVN_ANISO') == '16' and mk.get('DM_RES_SCALE') in ('1.5', None))
 
     def test_the_defaults_are_untouched(self):
         """Presets are extra: the settings list and its defaults are what they were without the table"""

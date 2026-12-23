@@ -4,9 +4,10 @@
 // sendMessage, endApplet, the footer's setAssign / unsetAssign, playSystemSe silent, playReport's counters dropped, anything else at any depth a logged no-op),
 // navigator.getGamepads as the browser maps the controller (the standard mapping: 0 B, 1 A, 2 Y, 3 X, 4 L, 5 R, 6 ZL, 7 ZR, 8 −, 9 +, 10 / 11 stick presses, 12-15 up down
 // left right), and key events: the D-pad and the left stick are the arrow keys with key repeat, and the browser's spatial navigation as their default action (the focus moves
-// to the nearest focusable element that way, unless the page prevented the key or moved the focus itself); at load the first element in tab order takes the focus. A is
+// to the nearest focusable element that way, unless the page prevented the key or moved the focus itself); at load the first element in tab order takes the focus. A runs the assigned footer callback or sends
 // keyCode 32 (as the pause menu reads it) and clicks the focused link or button when the page does not take it. B goes back, or ends the page from its first one
-// (exit reason 1), unless the page took B over with nx.footer. The page ends when it loads a URL under its callback URL (exit reason 3); other URLs outside the document are refused.
+// (exit reason 1), unless the page took B over with nx.footer. The page ends when it loads a URL under its callback URL (exit reason 3), or when it calls window.close()
+// (exit reason 4, no last URL); other URLs outside the document are refused.
 // Input: hle_hid.c's state while the page is shown (dm_input_peek: the keyboard, every controller, DM_CTL), sent to the page 60 times a second; buttons held when it appears count
 // only once released. A click or touch on the page focuses what it lands on and presses A there. The page is transparent where it draws nothing, over the game's picture; its
 // 1280x720 is fitted to the game's 16:9 picture. Its sounds follow the host's audio (DM_AUDIO; silent on the Mac by default)
@@ -27,6 +28,7 @@ typedef NSView DmView;
 
 void front_web_attach(DmView *box);   // front_mac.m / front_ios.m: puts the page's view over the game picture (main thread)
 void front_web_detach(DmView *box);   // and takes it away again, handing the keyboard focus back to the game
+int dm_audio_muted(void);             // hle_audio.c: process-wide mute (DM_AUDIO_MUTE / live toggle)
 
 static NSString *const SHIM = @R"JS(
 (function () {
@@ -70,6 +72,8 @@ static NSString *const SHIM = @R"JS(
     }, 'footer.')
   };
   window.nx = stub(nx, '');
+  // The browser's own close(): the Switch's web applet ends with exit reason 4 (window closed, no last URL). Pages use it as their confirm button with no navigation
+  window.close = function () { post({k: 'end', r: 4}); };
 
   // Sounds follow the host's audio: muted, every connection to the speakers goes through a gain of 0 (the sounds still play and end, for pages that wait for them)
   if (cfg.muted && window.AudioNode) {
@@ -245,10 +249,15 @@ static NSString *const SHIM = @R"JS(
         if (!on && before) { delete held[x[0]]; key('keyup', x[0]); }
       });
       lastDirs = d;
-      if (down & 1) pressA();
+      if (down & 1) {
+        if (typeof assign.A === 'function') footer('A');
+        else pressA();
+      }
       if (down & 2) footer('B');
       if (down & 4) footer('X');
       if (down & 8) footer('Y');
+      if (down & 0x40) footer('L');
+      if (down & 0x80) footer('R');
       if (down & 0x400) footer('Plus');
       if (down & 0x800) footer('Minus');
     },
@@ -324,7 +333,7 @@ static NSString *mime(NSString *ext) {
 #if TARGET_OS_IPHONE
     c.allowsInlineMediaPlayback = YES;
 #endif
-    const char *ae = getenv("DM_AUDIO"); int sound = ae ? atoi(ae) != 0 : TARGET_OS_IPHONE;   // as hle_audio.c real_audio
+    const char *ae = getenv("DM_AUDIO"); int sound = (ae ? atoi(ae) != 0 : TARGET_OS_IPHONE) && !dm_audio_muted();   // as hle_audio.c real_audio + mute
     const char *dbg = getenv("DM_WEB_LOG");   // DM_WEB_LOG=1: each key the page is given and where the focus is after it
     NSString *cfg = [NSString stringWithFormat:@"window.__dm_cfg={muted:%s,repeat_delay:%u,repeat_pulse:%u,debug:%s};", sound ? "false" : "true", o.repeat_delay, o.repeat_pulse, dbg && atoi(dbg) ? "true" : "false"];
     [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:[cfg stringByAppendingString:SHIM] injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO]];

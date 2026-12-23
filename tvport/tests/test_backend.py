@@ -190,6 +190,18 @@ class ShaderList(unittest.TestCase):
             backend.bundle_shaders(game, project)
             self.assertEqual((project / 'Gen/dm/pso_manifest.tsv').read_text(), '# header\nS\ta\t0\nR\tb\n')
 
+    def test_the_engines_compressed_list_becomes_the_text_the_app_and_the_prewarm_read(self):
+        import gzip
+        with tempfile.TemporaryDirectory() as folder:
+            build, gen = Path(folder), Path(folder) / 'project/Gen/dm'
+            gen.mkdir(parents=True)
+            (gen / 'pso_manifest.tsv.gz').write_bytes(gzip.compress(b'# header\nS\ta\t0\n'))
+            (build / backend.SHADER_LIST).write_text('S\ta\t0\nR\tb\n')
+            backend.bundle_shaders(type('G', (), {'build': build})(), Path(folder) / 'project')
+            self.assertEqual((gen / 'pso_manifest.tsv').read_text(), '# header\nS\ta\t0\nR\tb\n')
+            self.assertFalse((gen / 'pso_manifest.tsv.gz').exists())   # the app reads the compressed list first: a stale one would hide the saved shaders
+            self.assertEqual(backend.plain_manifest(gen), gen / 'pso_manifest.tsv')
+
     def test_no_saved_list_leaves_the_manifest_alone(self):
         with tempfile.TemporaryDirectory() as folder:
             build, project = Path(folder), Path(folder) / 'project'
@@ -467,8 +479,8 @@ class Saves(unittest.TestCase):
     def test_aniso_reaches_the_app(self):
         with tempfile.TemporaryDirectory() as folder:
             game = self.make_game(folder)
-            self.assertIn('DM_ANISO=16\n', backend.write_env(game, 'handheld', 512, aniso=16).read_text())
-            self.assertNotIn('DM_ANISO', backend.write_env(game, 'handheld', 512).read_text())   # 0, Auto: the game's own
+            self.assertIn('DM_NVN_ANISO=16\n', backend.write_env(game, 'handheld', 512, aniso=16).read_text())
+            self.assertNotIn('DM_NVN_ANISO', backend.write_env(game, 'handheld', 512).read_text())   # 0, Auto: the game's own
             self.assertEqual(backend.ANISO_CHOICES, (0, 2, 4, 8, 16))
 
     def test_render_scale_offered_only_with_the_stub(self):

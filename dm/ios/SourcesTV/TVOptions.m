@@ -59,6 +59,9 @@ NSArray<NSString *> *tv_options_apply(NSData *saved, NSArray *rows, NSSet<NSStri
     NSMutableDictionary<NSString *, NSDictionary *> *byName = [NSMutableDictionary dictionary];
     for (NSDictionary *row in [rows isKindOfClass:NSArray.class] ? rows : @[])
         if ([row isKindOfClass:NSDictionary.class] && [row[@"env"] isKindOfClass:NSString.class]) byName[row[@"env"]] = row;
+    if (choices[@"DM_ANISO"] && !choices[@"DM_NVN_ANISO"]) {   // the switch's old name, as saved before it took upstream's (same values: a floor, 0 = the game's own)
+        NSMutableDictionary *renamed = [choices mutableCopy]; renamed[@"DM_NVN_ANISO"] = renamed[@"DM_ANISO"]; [renamed removeObjectForKey:@"DM_ANISO"]; choices = renamed;
+    }
     NSUInteger kept = 0, skipped = 0;
     for (NSString *key in [[choices allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
         id value = choices[key];

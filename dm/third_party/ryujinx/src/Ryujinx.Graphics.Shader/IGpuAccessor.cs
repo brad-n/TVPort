@@ -8,6 +8,11 @@ namespace Ryujinx.Graphics.Shader
     /// </summary>
     public interface IGpuAccessor : ILogger
     {
+        // A serialized callable program may use constant banks for its runtime
+        // descriptor arena, rather than the ordinary game-UBO address convention.
+        // Keep such global addresses in the checked flat address space.
+        bool QueryRawGlobalMemory() => false;
+
         // Fixed VS capture ABI used by the offline Metal geometry path.
         bool QueryGeometryInputFixed() => false;
 
@@ -39,21 +44,20 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
-        /// NVN2 (Switch 2) graphics stages: the stage's own constant bank, c[25 + stage index], which holds the buffer entries the game pushes into graphics push block
-        /// 1 + stage index; the translator maps it onto that block of c[24] (AStageBlock). -1 for other shaders.
-        /// </summary>
-        int QueryAmpereStageBank()
-        {
-            return -1;
-        }
-
-        /// <summary>
         /// NVN2 (Switch 2) task and mesh shaders, translated as compute: the byte offsets in shared memory of the stage memory the build reads back (dmsh_meshstage.py): the
         /// workgroup's number, the stage input (a task's payload), the outputs (a payload, or a mesh shader's attributes) and a mesh shader's primitive bytes; null for other shaders.
         /// </summary>
         int[] QueryAmpereStageMemory()
         {
             return null;
+        }
+
+        /// <summary>
+        /// Words of a mesh shader's stage input (ISBERD modes 0x30 / 0x34 / 0x38) kept in its own shared memory (dm_stage_in) apart from stage_memory; 0 when it stays in stage_memory.
+        /// </summary>
+        int QueryAmpereStageInputWords()
+        {
+            return 0;
         }
 
         /// <summary>
@@ -93,6 +97,13 @@ namespace Ryujinx.Graphics.Shader
         /// <param name="isBuffer">Indicates if the texture is a buffer texture</param>
         /// <returns>Binding number</returns>
         SetBindingPair CreateTextureBinding(int count, bool isBuffer);
+
+        /// <summary>
+        /// Gets the binding number of an acceleration structure slot (NVN2 Ampere inline RayQuery).
+        /// </summary>
+        /// <param name="slot">Stage acceleration structure slot index</param>
+        /// <returns>Binding number</returns>
+        SetBindingPair CreateAccelerationStructureBinding(int slot) => new(0, 0);
 
         /// <summary>
         /// Gets the set index for an additional set, or -1 if there's no extra set available.
@@ -251,7 +262,7 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
-        /// nxnative: queries whether an unordered float comparison is written as the negation of the ordered opposite (a profile's shader_unord_cmp, InstEmit.GetFPComparison).
+        /// nxnative: a profile's shader_unord_cmp. No effect: every unordered comparison but EQU is now always the negation of the ordered opposite (InstEmit.GetFPComparison).
         /// </summary>
         /// <returns>True for !(a opposite b), false for a cmp b || isnan(a) || isnan(b)</returns>
         bool QueryHostUnorderedCompareNot()
@@ -269,7 +280,7 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
-        /// nxnative: queries whether a raw global memory lookup's binary search over the pool table is a loop rather than unrolled (a profile's shader_raw_loop, GlobalToStorage).
+        /// nxnative: queries whether a raw global memory lookup's binary search over the pool table is a loop rather than unrolled (a profile's shader_raw_loop). No effect: the pool table is now read through a radix directory, without a search.
         /// </summary>
         /// <returns>True for the loop, false for the unrolled steps</returns>
         bool QueryHostRawSearchLoop()
@@ -278,7 +289,7 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
-        /// nxnative: queries whether a raw global memory lookup keeps its last entry's start, end and delta in private words, so a hit reads no pool table word (a profile's shader_raw_regs, GlobalToStorage).
+        /// nxnative: queries whether a raw global memory lookup keeps its last entry's start, end and delta in private words, so a hit reads no pool table word (a profile's shader_raw_regs). No effect: the radix lookup and the coalesced loads' dmsh_raw_base replace the last entry's cache.
         /// </summary>
         /// <returns>True for the private words, false to read the table on every lookup</returns>
         bool QueryHostRawRangeRegisters()
@@ -401,6 +412,14 @@ namespace Ryujinx.Graphics.Shader
         bool QueryHostSupportsNonConstantTextureOffset()
         {
             return true;
+        }
+
+        /// <summary>
+        /// Queries host support for the full range of runtime per-texel gather offsets.
+        /// </summary>
+        bool QueryHostSupportsNonConstantTextureGatherOffsets()
+        {
+            return QueryHostSupportsNonConstantTextureOffset();
         }
 
         /// <summary>
@@ -530,6 +549,17 @@ namespace Ryujinx.Graphics.Shader
         SamplerType QuerySamplerType(int handle, int cbufSlot = -1)
         {
             return SamplerType.Texture2D;
+        }
+
+        /// <summary>
+        /// nxnative: when a static TXQ handle has no known texture shape (neither answered by the host nor
+        /// uniquely typed by another instruction in the shader), returns the NVN c[2] texture/image slot
+        /// (combined 0..31, image 32..39, separate 128..255) to lower the query to per-slot descriptor
+        /// metadata (nvn_texq_&lt;slot&gt;), or -1 to keep a typed texture binding.
+        /// </summary>
+        int QueryTextureMetadataSlot(int handle, int cbufSlot = -1)
+        {
+            return -1;
         }
 
         /// <summary>

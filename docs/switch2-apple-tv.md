@@ -67,7 +67,6 @@ DM_OOM_FAILS_MAX=32
 DM_NVN_ALIAS_DIRTY=1
 DM_NVN_CUT_FIRST=16
 DM_NVN_CUT_DISPATCH=1
-DM_NVN_LAZY_CLEAR_WIDE=1
 # frame-rate counter
 DM_SHOW_FPS=1
 ```
@@ -147,7 +146,6 @@ Everything here is on by default for the Apple TV unless the row says otherwise.
 | No empty depth copies (`DM_NVN_DEPTH_TWIN`) | A float texture over the same storage as a depth texture shares its Metal texture instead of holding a zeroed copy |
 | Command allocators sized to fit (`DM_NVN_ALLOC_FIT`) | Each submission picks a command allocator its size, so all eight don't grow to the largest submission ever made |
 | Lazy shader specialization (`DM_NVN_SPEC_LAZY`) | Shader variants are made when a draw needs them, not all at load |
-| Texture spares released (`DM_NVN_PKG_SPARE_FRAMES`) | The spare copy kept for re-uploading a texture is released after 120 frames unused |
 | Stand-ins fixed for GPUs without BC (`DM_NVN_POOL_STANDIN`) | Upstream's placeholder textures were BC4, which the A15 can't make. The first session on that build crashed with "invalid pixelFormat". Stand-ins now use a format the GPU has |
 | Texture views cached by texture | Upstream PR #2260: the fork's early port (`DM_NVN_VIEW_BY_TEX`) until the 2026-11-15 sync, upstream's own view cache since. Ocarina of Time made 42 to 47 new views of its render targets every frame; with the early port it made none |
 | Ground mist kept (`shader_select_guards 0`) | With upstream's guarded reads as selects, the ground mist shader drew nothing on the A15's GPU family. The game keeps them as branches |

@@ -8,7 +8,7 @@
 static tex_t tfixture(nvn_texdesc d, void **mem) { tex_t t = fixture(d, mem); nvn_dirty_add_range(*mem, (t.L.size + getpagesize() - 1) & ~(size_t)(getpagesize() - 1)); return t; }   // the pool tracked by dirty pages, as the game's are
 static void tfree(void *mem) { nvn_dirty_remove_range(mem); pthread_mutex_lock(&g_gws_mu); g_ngws = 0; pthread_mutex_unlock(&g_gws_mu); release_fixture(mem); }
 static NvPkg *pkg_of(const tex_t *t) { id o = tex_get(t->serial); return [o isKindOfClass:[NvPkg class]] ? o : nil; }
-static int in_set(id<MTLTexture> t) { pthread_mutex_lock(&g_res_mu); int r = [g_res_objects containsObject:t]; pthread_mutex_unlock(&g_res_mu); return r; }
+static int in_set(id<MTLTexture> t) { os_unfair_lock_lock(&g_res_mu); int r = [g_res_objects containsObject:t]; os_unfair_lock_unlock(&g_res_mu); return r; }
 static id<MTLTexture> resolve(tex_t *t) {   // a direct bind: tex_mtl_ outside a table walk
     mtl_sub_begin(); id<MTLTexture> mt = tex_mtl(t);
     CHECK(mtl_wait(mtl_sub_commit(), 20000000000ull), "the submission completes");

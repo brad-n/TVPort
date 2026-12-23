@@ -87,7 +87,7 @@ def main(argv=None):
         renv = dict(env, DM_PSO_PREBUILD='tool', DM_PSO_PREBUILD_PAIRS='0', DM_PSO_ARCHIVE=str(stage), DM_PSO_PREBUILD_OUT=str(out), DM_PSO_BUNDLE='off',
                     DM_PSO_MANIFEST=str(a.manifest), DM_MSL_DIR=str(a.msl), DM_NVN_SHMAP=str(a.shader_map))
         if zero: renv['DM_PSO_PREBUILD_DEPTH'] = 'zero'
-        for k in ('DM_WINDOW', 'DM_GPU_CAPTURE', 'MTL_CAPTURE_ENABLED', 'DM_SAVE', 'DM_PSO_USER', 'DM_PSO_PREBUILD_WARM'): renv.pop(k, None)   # the app's list alone, not a player's
+        for k in ('DM_WINDOW', 'DM_GPU_CAPTURE', 'MTL_CAPTURE_ENABLED', 'DM_SAVE', 'DM_PSO_USER'): renv.pop(k, None)   # the app's list alone, not a player's
         if bn.run([host], logs / 'pso_prewarm_tv.log', env=renv, fatal=False) or not list(out.glob(f'{arch}-prewarm-*.mtl4a')):
             shutil.rmtree(out, ignore_errors=True); link_into(out, a.bundle, gpus)
             bn.say(f'[RED] prewarm pipelines: the host\'s prebuild tool failed (see {logs / "pso_prewarm_tv.log"}); the app is packed without them and builds them on its first start'); return 0

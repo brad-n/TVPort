@@ -25,7 +25,6 @@ Changes in this fork that the TVPort and nxnative releases don't have yet, in pl
 
 **Less memory while you play (every game; measured on Ocarina of Time with the Apple TV's settings on a Mac mini: 2.41 GB → 1.91 GB in Link's house)**
 - **Command memory sized to what the game sends (`DM_NVN_ALLOC_FIT`, on by default):** the app keeps eight blocks of memory for the GPU commands it writes, and each grew to the largest batch the game ever sent and stayed there: 185 MB in Link's house, most of it left over from loading the save. Batches now go to a block of their own size, and memory left over from a loading screen is given back within seconds: 79-96 MB. Since the upstream sync of 2026-11-10 a frame's batches share one block (upstream's change, so the app no longer waits for a free one); the fit now chooses the block each frame starts in and still gives back what a loading screen left: 146 MB in Link's house, against 212 MB with upstream's sharing alone. `DM_NVN_ALLOC_FIT=0` gives upstream's choice.
-- **Spare copies of rewritten textures let go (`DM_NVN_PKG_SPARE_FRAMES=120`, on by default):** when the game rewrites a texture, the app keeps the old copy for the next rewrite. That suits a movie, rewritten every frame, but the streamed terrain is rewritten once in a while, and its old copies stayed for good: 39 of them, 62 MB in Link's house. A spare nothing has taken for 120 frames (about 2 seconds) is now let go. `DM_NVN_PKG_SPARE_FRAMES=0` keeps them as before.
 - **Graphics programs prepared only when a picture needs them (`DM_NVN_SPEC_LAZY`, on by default on the Apple TV and iPhone):** before the first frame the app loads every graphics program the game has (8,376 in Ocarina of Time) and prepared a finished copy of most of them, plus spare variants few ever use, each a compile and some memory. Now a program is finished the first time a picture is drawn with it: in Link's house the app's own memory went from 461 to 285 MB. `DM_NVN_SPEC_LAZY=0` prepares them all up front as before.
 - **A smaller zero buffer, and no leftovers from reading the shader list (always on):** the 64 MB buffer of zeros the app used to blank new textures is now 4 MB, used in strips; and reading the game's shader list left 24 MB of temporary text behind on a game thread that never cleans up.
 - **No movie-network memory while the movie network is skipped (always on):** with `DM_MOVIE_NETWORK=bypass`, the Apple TV's setting, the movie-enhancement network never runs, but the app's own copy of it still set aside 88 MB of graphics memory at the first movie frame and kept it for good. It is no longer set up while the bypass is on.
@@ -62,13 +61,11 @@ Changes in this fork that the TVPort and nxnative releases don't have yet, in pl
 - **The game's own upscaler is fast again after upstream made its math exact (every game with these networks):** upstream changed how the upscaler and movie networks round their numbers so they match the Switch 2's hardware exactly (nothing looked wrong before; the numbers were a hair off). On older Apple chips (M1, M2 and the Apple TV's A15) that made Ocarina of Time's upscaler pass three times slower, 1.0 to 3.3 ms a frame on the Mac mini. The same rounding is now done a different way the GPU handles well, giving exactly the same numbers (checked on 4.2 million values): 1.5 ms. No switch: it is simply how the shaders are built now.
 - **No 20 fps dips when a heavy scene sits at 30 (`DM_FPS_REPROBE`, every 250 frames by default):** upstream's frame step stops trying 60 fps again for a scene that failed it twice. On a Mac (and possibly the Apple TV) the GPU then slows down at 30 fps until frames take 2.5 vsyncs, and the game drops to 20 fps for seconds. The fork tries 60 again every 250 frames, as it did before the 2026-11-15 sync, which keeps the GPU's clock up; `0` turns that off.
 - **Draw-pass barriers with dynamic resolution (was `DM_NVN_BARRIER_HEAP`):** a game that resizes its render targets keeps the different sizes in one shared piece of memory, and the engine used to wait for the previous draw pass to finish before each new one, for the whole game (about 94 full waits a frame in Ocarina of Time). The fork's fix waited only around the passes into that memory. Since the 2026-11-15 upstream sync, upstream's draw barriers do it instead: the shared memory is made consistent at the start of each pass, before its pixels are drawn, so no pass waits because of it, and the switch is gone.
-- **Clears can wait for the pass that draws there (`DM_NVN_LAZY_CLEAR_BINDLESS=1|0`):** a clear that arrives before a pass used to get a pass of its own whenever the next draw looked up its textures by handle (every draw in Ocarina of Time: about 5.5 extra passes a frame). Now the clear is folded into the pass that draws into that target unless the draw can really read the cleared texture.
 - **Skip saving what is cleared next / skip loading what is covered (were `DM_NVN_STORE_ELIDE` / `DM_NVN_LOAD_ELIDE`, both off):** gone with upstream's TBDR mode in the 2026-11-15 sync. Measured on Ocarina of Time they saved about 0.2 MB a frame and nothing, so both had stayed off.
 - **Reflection probes check depth before shading (shader library, every game):** the graphics programs that draw Ocarina of Time's reflection probes keep a log of the game memory they read, and that bit of bookkeeping made the GPU shade every pixel of every object in a probe before checking whether something nearer hides it. They now check first, as the game's own programs do on the Switch. On a Mac mini a probe face costs half as much (2.0 → 1.0 ms) and the frames that draw one no longer stand out (1.1 → 0.1 ms extra), same picture; 415 of the game's 22,352 pixel programs change. An alpha-tested draw of such a program still checks after shading, as on the Switch. It takes effect with the next build's shader library, which is translated again in full.
 - **Attachments a pass doesn't use are left out (`DM_NVN_DS_OMIT`, `DM_NVN_COLOR_OMIT`, on by default, every game):** a draw pass used to bring every picture it was given into the GPU, even one none of its draws touches. Ocarina of Time's depth prepass masks the whole colour picture and only writes depth, and several of its full-screen effects never test depth, yet each pass read the unused picture in from memory (and the prepass wrote its colour back). The host now looks ahead over the pass's draws and leaves such a picture out; a later draw that does use it starts a new pass first. Link's house and the balcony with the Apple TV's settings: 14 MB less memory traffic a frame (10 MB loaded, 4 MB stored, of about 220-280 MB), the same pictures. On the Mac mini the GPU time doesn't change (it has the bandwidth); on the Apple TV, at about 34 GB/s, that is roughly 0.4 ms a frame (an estimate, not yet measured there). `=0` brings the old behaviour back.
 - **The last picture drawn only where it shows (`DM_NVN_WINDOW_AREA`, on by default, every game):** Ocarina of Time draws its finished 1920x1080 picture into the top-left corner of a 2560x1440 screen image, and the whole 2560x1440 image was read into the GPU and written back every frame just to change that corner. Now the pass covers only the corner and leaves the rest as it was: 28 MB → 16 MB of memory traffic a frame (Mac mini, Link's house, same GPU time there; the Apple TV, with a sixth of the memory bandwidth, spent 0.35 ms on that pass). Only the game's screen images get this, and a draw outside the corner still reaches the whole image. `DM_NVN_WINDOW_AREA=0` puts the old behaviour back.
 - **1080p picture on a 4K TV (every game):** the Apple TV used to draw each frame at the TV's full 4K, even though games make a 1080p picture at most. It now draws at 1080p and lets the TV's own hardware scale it up, which saves a full-screen upscale every frame and about 75 MB of memory; docked Switch 2 games are also no longer told the screen is 4K, so they don't render 4K output. `DM_TV_MAX_WIDTH=0` restores the old behaviour. On a Mac, the launcher's **TV output** (4K, `DM_TV_OUTPUT=2160`) tells docked games the TV is 3840x2160, so a Switch 2 game with a 4K mode takes it.
-- **Clears wait for their pass more often (`DM_NVN_LAZY_CLEAR_WIDE=1`, off by default):** when the game clears a picture and draws into it a little later, the clear is done as the drawing starts. A texture bind, a GPU timer or query, or a compute job that has nothing to do with that picture used to force the clear out early, in an extra pass that saved the cleared picture to memory just to load it again. Ocarina of Time on the balcony: 2 fewer passes and about 8 MB less memory traffic a frame. On the Mac the GPU time doesn't change measurably; the Apple TV has far less memory bandwidth.
 - **Fewer GPU cache flushes (`DM_NVN_ALIAS_DIRTY=1`, off by default):** Ocarina of Time keeps most of its graphics memory in one 2.4 GB block, which the engine has to reach through overlapping windows. Every step of the GPU's work used to start or end with a flush that keeps those windows in agreement. Now the flush happens only after the GPU has actually written memory. Balcony: about 0.4 ms less GPU time a frame.
 - **No empty GPU batches (`DM_NVN_EMPTY_SUB=1`, off by default, being checked):** the game splits each frame into many batches at its sync points, and a few have nothing in them. Each still went to the GPU, which then paused around it. Now an empty batch only marks its place. Balcony: the GPU's busy stretch per frame 26.8 → 25.3 ms. One of four test runs had a few seconds of slow frames that the others didn't, so it stays off until that's understood.
 - **The GPU gets its first work of each batch sooner (`DM_NVN_CUT_FIRST=16`, `DM_NVN_CUT_DISPATCH=1`, both off by default):** the engine hands the GPU each submission in pieces while it keeps translating the rest. The first piece now goes after 16 draws instead of 64, and a compute job between two passes is a place where a piece can be handed over too. Ocarina of Time's main scene had no such place, so the GPU waited for all of it to be translated. Balcony: the GPU's busy stretch per frame about 0.4-0.6 ms shorter (two test sessions).
@@ -84,14 +81,13 @@ Changes in this fork that the TVPort and nxnative releases don't have yet, in pl
 - **Shorter graphics programs for every game (`shader_raw_regs`, `shader_wide_device`, `shader_no_rescale`, `shader_ftz_cmp`, `shader_unord_cmp`, `shader_fragw_fold`; on):** six ways of writing the translated programs more cheaply that give exactly the same results, which were switches only Ocarina of Time used (or none did). Games whose programs look up memory through addresses they load get the faster lookups Ocarina got (its ground mist pass went from 2.1 to 1.7 ms on the Mac mini); the other four remove work that cannot change any pixel. Each is checked by a test that compares results on the GPU, and any one can still be turned off in a game profile with `0`. Applies when a game's shaders are next built.
 
 **Less CPU work per draw (every game; measured on Ocarina of Time on a Mac mini M2 Pro with the Apple TV's settings)**
-- **Texture stand-ins kept instead of rebuilt (`DM_NVN_VIEW_KEEP=30`, on by default on every platform):** Ocarina of Time leaves texture slots pointing at textures it has already thrown away, and the engine has to keep something valid in each of those slots. It used to rebuild that stand-in after every one of the game's ~37 batches a frame that needed it: 20-40 stand-ins a frame on the balcony, about 250 a frame in stretches where the game streams, each one a new Metal texture object (about 3 µs of CPU each on the Mac). They now live 30 frames (at most 64 batches a frame of them, 4,096 stand-ins) before they are made again: under 1 a frame. The picture and graphics memory are unchanged. On the Mac the frame time doesn't change (the GPU is the limit there) and the CPU saving is within the run-to-run noise in the quiet stretches; the busy stretches are where it shows, and the Apple TV's slower CPU feels them more. `DM_NVN_VIEW_KEEP=0` brings back one batch.
 - **Texture views reused from frame to frame:** Ocarina of Time makes new texture objects for its picture buffers every frame, over the same memory, and the engine made a new Metal view of each one every time (42-47 a frame with the Apple TV's settings). The fork brought upstream PR #2260 in early (`DM_NVN_VIEW_BY_TEX`); since the 2026-11-15 sync it is upstream's own view cache, keyed by the Metal texture, and the switch is gone.
 - **The translator stops waiting for the Metal encoder after each batch (was `DM_NVN_ENC_ASYNC=1`, off):** removed in the 2026-11-15 sync: upstream's merged submissions replaced the commit path it changed. On the Mac it had changed nothing measurable, and it was never measured on an Apple TV.
 - **Argument blocks reused across program switches and passes (was `DM_NVN_ARGS_CACHE=1`, off):** removed in the 2026-11-15 sync, where upstream's own tracking of what changed since a block was made took its place. On Ocarina of Time it reused about 3 of ~3,100 descriptions a frame.
 
 **Settings for every game** (Advanced, in the Mac launcher, TVPort and SwitchTV's Options page)
 - **Resolution scale (`DM_RES_SCALE`, 50 to 200%):** draws any game's 3D sharper (or lighter) than the game chose. The extra memory is capped (about 210 MB on an Apple TV) so a higher scale can't push the app out of memory.
-- **Anisotropic filtering (`DM_ANISO`, Auto to 16x):** sharper ground and walls seen at a shallow angle. Switch games ask for very little to save the console's GPU; Ocarina of Time asks for none on 148 of its 154 samplers.
+- **Anisotropic filtering (`DM_NVN_ANISO`, game default to 16x):** sharper ground and walls seen at a shallow angle. Switch games ask for very little to save the console's GPU; Ocarina of Time asks for none on 148 of its 154 samplers.
 - **4K TV output on the Mac (`DM_TV_OUTPUT=2160`):** a docked game is told the TV is 4K, so Switch 2 games with a 4K mode can use it.
 - **Frame-rate counter in Mac apps (`DM_SHOW_FPS=1`):** the real frames shown per second.
 
@@ -133,7 +129,7 @@ SwitchTV is its own project, [brad-n/SwitchTV](https://github.com/brad-n/SwitchT
 - **#1459:** the "use Apple's MetalFX upscaler" setting now works on Ocarina of Time. It was looking for the wrong file, so it did nothing.
 - **A residency budget for the whole GPU set** (`DM_NVN_RESIDENCY_BUDGET_MB=<n>|auto`). The raw-memory cap only covered one way pools get wired; the set still overflowed through texture-upload and draw lookups (Ocarina of Time on the Apple TV 4K ran out of GPU memory at the world load). Over the budget, the least recently used memory pools leave the set, never one the current or a running submission uses; if what is in use alone is over the budget, the log says which kinds and how many MB, so you can tell a "frame too big" problem from a pool problem.
 - **#1142:** the graphics code remembers the memory pool it looked up last and tries it first, which saves a little CPU time on every draw.
-- **#1162:** the graphics code remembers when a draw has nothing waiting to be written before it, so repeated draws of the same material skip that check (switch it off with `DM_NVN_UBDC=0`).
+- **#1162:** the graphics code remembers when a draw has nothing waiting to be written before it, so repeated draws of the same material skip that check.
 - **#1447, the guest's copy of an uploaded texture (`DM_TEX_RELEASE=1|2`, off by default):** once a texture is on the GPU, the game's own copy in memory is replaced by blank pages and the memory handed back (upstream measured about 2.3 GB on a Mac). Built in, but it does nothing on the Apple TV: the game's memory already lives in files there, where the pages cost no footprint, so the release is skipped on purpose. It also restores Link's hat embroidery when a texture is made again over released storage. The same pull request's terrain-holes fix was already in this tree.
 
 ## What’s new in TVPort 1.2.3 build 44
@@ -260,24 +256,84 @@ It is not an emulator: the game's own code runs directly on the Apple chip, with
 
 ## Games
 
+Browse the community [Game Compatibility List](https://heyflorin.github.io/nx-game-list/) ([source](https://github.com/heyflorin/nx-game-list)) to filter games by platform and status or check your own games folder against the expected updates.
+
 The full [tested games table](dm/games/README.md#games) includes original Switch games, tested builds, engines and graphics APIs. Each game's note records its tested platforms, progress and known issues.
 
 These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup` file or a dump folder](#switch-2-games):
 
+- [Animal Crossing: New Horizons – Nintendo Switch 2 Edition](dm/games/04006F8002326000/README.md)
+- [Assassin's Creed Shadows](dm/games/04008150213A2000/README.md) — Animus Hub and opening Kyoto sequence tested with the Mac development build
+- [Back to the Dawn](dm/games/040055202608A000/README.md) — title, character setup and opening sequence tested with the Mac development build
+- [Bravely Default Flying Fairy HD Remaster](dm/games/0400DC401FCE6000/README.md)
+- [Cronos: The New Dawn](dm/games/040023502410A000/README.md) — opening sequence and third-person gameplay tested with the Mac development build
+- [Cyberpunk 2077](dm/games/0400DDB020648000/README.md)
+- [DELTARUNE](dm/games/0400303021AAC000/README.md)
+- [Devil May Cry 5](dm/games/0400CA902660C000/README.md)
 - [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md)
+- [EA SPORTS FC 26](dm/games/0400C460219B2000/README.md)
+- [eFootball Kick-Off!](dm/games/0400984020BE8000/README.md)
+- [ELDEN RING Tarnished Edition](dm/games/0400F5802371E000/README.md)
+- [Fallout 4 Anniversary Edition](dm/games/0400B7A02454A000/README.md) — character-creation mirror and opening Sanctuary Hills tested with the Mac development build
 - [Fast Fusion](dm/games/040041E0212AE000/README.md)
+- [FATAL FRAME II: Crimson Butterfly REMAKE](dm/games/04005550254B8000/README.md) — opening cutscene and forest path tested with the Mac development build
+- [FINAL FANTASY VII REBIRTH](dm/games/04008BE0262BC000/README.md) — opening and Sector 0 tested with the Mac development build
+- [FINAL FANTASY VII REMAKE INTERGRADE](dm/games/040093D0233B0000/README.md)
 - [Fire Emblem Fortune's Weave](dm/games/04007EF01F8AE000/README.md) — up to 120 fps
+- [Hades II – Nintendo Switch 2 Edition](dm/games/0400A00019DE0000/README.md)
+- [Harvest Moon: Echoes of Teradea – Nintendo Switch 2 Edition](dm/games/0400839022642001/README.md)
+- [HITMAN World of Assassination – Signature Edition](dm/games/04006CC0223D2000/README.md)
+- [Hogwarts Legacy](dm/games/04009570209F8000/README.md)
+- [Hollow Knight: Silksong – Nintendo Switch 2 Edition](dm/games/040013C00E930000/README.md)
 - [Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md)
 - [Kirby Air Riders](dm/games/040077201BE50000/README.md)
+- [Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World](dm/games/04004D300C5AE001/README.md)
+- [Kunitsu-Gami: Path of the Goddess](dm/games/04000470212CE000/README.md)
+- [Lies of P: Complete Edition](dm/games/0400F0E024D46000/README.md)
+- [Mario Kart 8 Deluxe](dm/games/0400152000022000/README.md)
 - [Mario Kart World](dm/games/0400C3F00006E000/README.md)
 - [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md)
+- [Metroid Prime 4: Beyond – Nintendo Switch 2 Edition](dm/games/040019A01E2F2001/README.md)
+- [Mewgenics](dm/games/04009B802881A000/README.md)
+- [Mina the Hollower – Nintendo Switch 2 Edition](dm/games/0400DCD01F306000/README.md) — up to 120 fps
+- [Minecraft: Nintendo Switch 2 Edition](dm/games/04008A90274EC000/README.md) — Vibrant Visuals world tested with the Mac development build
+- [MONSTER HUNTER STORIES 3: TWISTED REFLECTION](dm/games/0400D1E0237CC000/README.md)
+- [MOUSE: P.I. For Hire](dm/games/040094B02455C000/README.md)
+- [Nintendo Switch 2 Welcome Tour](dm/games/040057C02159A000/README.md)
 - [Nintendo Switch Sports Resort](dm/games/04008E001F098000/README.md)
 - [Orbitals](dm/games/040032B023CA4000/README.md) — two players: a controller for player 2
+- [Overcooked! 2 – Nintendo Switch 2 Edition](dm/games/04006FD0080B2001/README.md)
+- [Persona 3 Reload](dm/games/040091C0232EE000/README.md)
+- [Pikmin 4 – Nintendo Switch 2 Edition](dm/games/0400B7C00933A000/README.md)
+- [Pokémon Legends: Z-A – Nintendo Switch 2 Edition](dm/games/0400F43008C44001/README.md)
 - [Pokémon Pokopia](dm/games/0400A3A01EE4C000/README.md)
+- [Pokémon Scarlet – Nintendo Switch 2 Edition](dm/games/0400A3D008C5C000/README.md)
 - [PRAGMATA](dm/games/0400C76024710000/README.md)
+- [Red Dead Redemption: Nintendo Switch 2 Edition](dm/games/040000B0196AA000/README.md)
+- [Resident Evil 4](dm/games/0400569027BF4000/README.md)
+- [Resident Evil 7 Biohazard Gold Edition](dm/games/0400101024F7A000/README.md)
+- [Resident Evil Requiem](dm/games/0400A58024718000/README.md)
+- [Resident Evil Village Gold Edition](dm/games/0400B78024F7E000/README.md)
 - [Splatoon Raiders](dm/games/0400380020056000/README.md)
 - [Star Fox](dm/games/0400E88025B1A000/README.md)
+- [Star Wars Outlaws](dm/games/0400FED0215A4000/README.md)
+- [Stellar Blade Complete Edition](dm/games/0400341027E14000/README.md)
+- [Super Mario Bros. Wonder – Nintendo Switch 2 Edition + Meetup in Bellabel Park](dm/games/040015100B514001/README.md)
+- [Super Mario Galaxy 2 – Nintendo Switch 2 Edition](dm/games/0400FD8022DAA000/README.md)
+- [Super Mario Odyssey](dm/games/0400000000010000/README.md)
+- [Super Mario Party Jamboree – Nintendo Switch 2 Edition + Jamboree TV](dm/games/0400965017338001/README.md)
+- [The Adventures of Elliot: The Millennium Tales](dm/games/0400B6302227E000/README.md)
+- [The Elder Scrolls IV: Oblivion Remastered](dm/games/0400A71024D16000/README.md)
+- [The Elder Scrolls V: Skyrim Anniversary Edition](dm/games/04008C6024BB4000/README.md)
+- [The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition](dm/games/04007EF00011E001/README.md)
 - [The Legend of Zelda: Ocarina of Time](dm/games/0400486024DEC000/README.md)
+- [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](dm/games/0400F2C0115B6001/README.md)
+- [The Witcher 3: Wild Hunt – Nintendo Switch 2 Edition](dm/games/040012F028BC2000/README.md)
+- [Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400FF500E34A001/README.md)
+- [Xenoblade Chronicles 2 – Nintendo Switch 2 Edition](dm/games/0400E95004038001/README.md)
+- [Xenoblade Chronicles 3 – Nintendo Switch 2 Edition](dm/games/040074F013262001/README.md)
+- [Xenoblade Chronicles X: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400453019AA8001/README.md)
+- [Yakuza 0 Director's Cut](dm/games/0400BBB020FF0000/README.md)
 - [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md)
 
 ## Community front ends
@@ -286,13 +342,19 @@ Community projects build on nxnative with tools to turn your games into apps for
 
 - [NX2Apple](https://github.com/LNPANDY/NX2Apple) — Mac builder with a shared iPhone/iPad game library.
 - [NX Play](https://github.com/varyform/nx-native-wrapper) — Mac library with device installs and save sync.
-- [NxNative Launcher](https://github.com/rennan101/nxnative_Launcher) — Mac launcher with guided builds and controller mapping.
+- [NxNative Launcher](https://github.com/rennan101us/nxnative_Launcher) — Mac launcher with guided builds and controller mapping.
+- [nxnative Easy](https://github.com/nalancer08/nxnative-easy) — Mac game library with guided builds, iPhone and iPad installation and signature renewal, and iCloud save sync.
 - [LumaNX](https://github.com/Xc1Ym/LumaNX) — Mac game builder with IPA export.
-- [GameCase](https://github.com/Tiaoge-tou/GameCase) — iOS game library based on LiveContainer.
+- [Cartouche](https://github.com/cartouche-app/Cartouche) — iPhone and iPad game library with storage installs, signature renewal and save sync, plus a Mac builder and launcher.
+- [nxCompile](https://github.com/LowRezBandit/nxcompile) — Mac builder with batch builds, live logs, icon handling and `env.txt` editing.
+- [nxLaunch](https://github.com/LowRezBandit/nxlaunch) — Fullscreen TV-mode Mac launcher with controller navigation, themes, audio and haptics.
+- [Console](https://github.com/vTanco/nxnative-console) — Controller-driven Mac TV launcher with per-game settings, mods, cheats and player profiles.
+- [Native Tactics](https://github.com/nativetactics/native-tactics) — Mac builder and game library with one-click nxnative setup, Switch 1/2 filtering, save import/sync and achievements.
+- [Cartridge](https://github.com/Eriksrevenge1/cartridge) — Mac library and builder (nxnative fork) with a controller-driven full-screen mode, per-game settings, mods, cheats, and iPhone and iPad installation.
 
 ## Requirements
 
-- **Mac:** Apple silicon, macOS 26.6 or later. Building games requires Xcode 27.2.
+- **Mac:** Apple silicon, macOS 26.6 or later. Building games requires Xcode 27.0 or later (Xcode 27.2 recommended/tested).
 - **iPhone:** A17 Pro chip or later, with iOS 26 or later.
 - **iPad:** M1 chip or later, with iPadOS 26 or later.
 
@@ -302,13 +364,15 @@ For a game without a profile, the script writes a survey and tries a provisional
 
 ## How to play
 
-Switch 2 games are built from one `.nup` file or a folder of their files, not from NSPs, and are tested on the Mac only: see [Switch 2 games](#switch-2-games).
+A minimal macOS GUI ([`gui/`](gui/README.md), prebuilt `.dmg` in [Releases](https://github.com/seedds/nxnative/releases)) is provided as a bare-minimum alternative to the command line. For a fuller library or launcher experience, see the [community front ends](#community-front-ends) above.
+
+For a Switch 2 game, follow the [Switch 2 build instructions](#switch-2-games) with a `.nup` file or a dump folder.
 
 ### Build from the command line
 
-You need a Mac with macOS 26.6 or later, [Xcode](https://developer.apple.com/download/all/?q=Xcode%2027.2) 27.2, [Homebrew](https://brew.sh) and Python 3.12 or newer (an arm64 one, not an Intel Homebrew's). An iPhone build also needs Xcode's iOS platform (Xcode → Settings → Components).
+You need a Mac with macOS 26.6 or later, [Xcode](https://developer.apple.com/download/all/?q=Xcode%2027.2) 27.2 (recommended; Xcode 27.0 or later minimum), [Homebrew](https://brew.sh) and an arm64 build of Python 3.12 or newer. To build an IPA, install Xcode's iOS platform (Xcode → Settings → Components).
 
-The shaders are built with Xcode 27.2's Metal compiler. Select it before step 1: `sudo xcode-select -s /Applications/Xcode.app`. With several Xcode versions installed, name this one `Xcode-27.2.app` and select it with `sudo xcode-select -s /Applications/Xcode-27.2.app`.
+The shaders are tested with Xcode 27.2's Metal compiler (minimum: Xcode 27.0 / Metal 32023.920; other versions at or above the minimum build with a note). Select Xcode before step 1: `sudo xcode-select -s /Applications/Xcode.app`. With several Xcode versions installed, name the recommended one `Xcode-27.2.app` and select it with `sudo xcode-select -s /Applications/Xcode-27.2.app`.
 
 **1. Install the tools** (only once), in Terminal:
 
@@ -319,7 +383,7 @@ brew install xcodegen zstd glslang
 python3 -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 ```
 
-**2. Put your game in a folder**: the game, plus its update and DLC if you have them (`.nsp`, `.xci`, `.nsz` or `.xcz`):
+**2. Put your Switch 1 game in a folder.** Include any updates and DLC you want to pack. The script reads `.nsp`, `.xci`, `.nsz` and `.xcz` files.
 
 ```
 ~/Games/MarioWonder/
@@ -333,15 +397,17 @@ python3 -m pip install lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; 
 python3 scripts/build_ipa_from_nsp.py ~/Games/MarioWonder -k ~/keys/prod.keys
 ```
 
-The IPA appears in the game's folder. The first build takes 30–60 minutes and needs free disk space of about twice the game's size plus 10 GB; building again is much faster.
+For a Mac app, add `--platform mac-app` and open the resulting `.app` in Finder. By default, the script saves the IPA or Mac app in the game's folder. See [The packing script in detail](docs/development.md#the-packing-script-in-detail) for all options.
 
-To play on the Mac instead, add `--platform mac-app`: you get a Mac app of the game to open from Finder. All options: [The packing script in detail](docs/development.md#the-packing-script-in-detail).
+The first build takes 30–60 minutes and needs about twice the game's size plus 10 GB of free disk space. Rebuilding is much faster.
 
 ### Install
 
-Install the IPA on your iPhone or iPad with a sideloading tool such as AltStore, Sideloadly or LiveContainer. If your tool offers **Increased Memory Limit**, turn it on: the bigger games need it.
+Install the IPA on your iPhone or iPad with a sideloading tool such as AltStore, Sideloadly or LiveContainer. If your tool offers **Increased Memory Limit**, turn it on: the bigger games need it. Note that LiveContainer disables Game Mode and caps apps at ~6 GB even on 12 GB iPhones (versus ~8 GB when installed directly, e.g. with `--prepare-xcode` and Xcode or a tool that enables Game Mode / Increased Memory Limit); for the heaviest games (such as *Ocarina of Time*), install directly rather than through LiveContainer.
 
 Game too big to install? Build again with `--romfs separate`, and run the command the script prints once to copy the game files to your phone ([Quick reinstalls](docs/development.md#quick-reinstalls)). With AltServer, also add `--shader-files`: it cannot install a file of 2 GiB or more.
+
+If a sideloading tool fails to extract a large IPA, try `--prepare-xcode` and [install from Xcode](docs/development.md#build-and-run-on-a-device-with-xcode).
 
 Controls, saves and settings: [Playing](docs/playing.md).
 
@@ -350,6 +416,7 @@ Controls, saves and settings: [Playing](docs/playing.md).
 On the Apple TV, see [Switch 2 games on the Apple TV](docs/switch2-apple-tv.md) (experimental).
 
 A Switch 2 game is built from one [NUP](https://github.com/a55uka/nup) container (a `.nup` file) or a folder of its files, not from NSPs. Neither needs `prod.keys`. A game this project has no profile for is surveyed and gets a provisional profile, as NSPs do ([Port another game](docs/development.md#port-another-game)), which may not boot. You get a Mac app; iPhone and iPad are untested.
+Build a Switch 2 game from one [NUP](https://github.com/a55uka/nup) container (a `.nup` file) or a dump folder. Both inputs work without `prod.keys`. If the game has no profile in this project, the script surveys it and creates a provisional profile. The resulting build may fail to boot. See [Port another game](docs/development.md#port-another-game).
 
 **From a `.nup` file**, which holds the base game, its updates and DLC in one file. Give the file, or a folder that holds it:
 
@@ -357,9 +424,11 @@ A Switch 2 game is built from one [NUP](https://github.com/a55uka/nup) container
 python3 scripts/build_ipa_from_nsp.py ~/Games/DonkeyKongBananza.nup --platform mac-app
 ```
 
-[Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md) is played this way: its 47 GB NUP unpacks in under five minutes. A NUP that carries the game's control data (its NACP) and icon gives the app the game's name and icon; otherwise the name comes from the game's profile and the app has no icon unless you give it one with `--icon <image>` (`ICON` in Spyder; a JPEG or PNG of any size).
+[Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md) is played this way: its 47 GB NUP unpacks in under five minutes. A NUP that carries the game's control data (its NACP) and icon gives the app the game's name and icon; otherwise the name comes from the game's profile and the app has no icon unless you give it one with `--icon <image>` (`ICON` in Spyder; a JPEG or PNG of any size). The script also reads [NUPs with shifted metadata numbers](docs/reference/packing.md#a-nup-icon-is-written-as-control-data).
 
-A NUP without the base game also works, when its base package is empty or it has none and its updates are marked `standalone_update`: the update is taken as the whole game, and the script says so. If the game then stops on missing files, that update holds only what changed: pack a NUP with the base game. The newest update is selected by default; `--package v<N>` selects another version in the container. Such a container has no `v0` (base game) to select.
+A Nintendo Switch 2 Edition of a Switch 1 game can hold both of its programs in one NUP: the Switch 1 program with the game data, and the Switch 2 program, which reads that data from the Switch 1 program and its Switch 2 files from the upgrade add-on. The script packs the Switch 2 program, with the Switch 1 program's game files beside its own and the add-on as DLC; `--program 0` packs the Switch 1 program instead.
+
+A NUP without the base game can have an empty base record or omit the base record entirely. With no base record, every update must be marked `standalone_update`. In either case, the script reports that it is using the selected update as the whole game. That update needs a complete ExeFS and RomFS. If files are missing, pack a NUP with the base game. The script selects the newest update by default. Use `--package v<N>` to select another update. `v0` requires a base game. For a NUP without embedded DLC, pass `--aoc-dir <folder>` with numbered DLC RomFS images (`1.img`, `2.img`, …) ([Separate DLC for a NUP](docs/reference/packing.md#separate-dlc-for-a-nup)).
 
 **From a folder of files**. The script expects this layout (`updates` and `dlc` are optional):
 
@@ -376,11 +445,13 @@ A NUP without the base game also works, when its base package is empty or it has
 python3 scripts/build_ipa_from_nsp.py ~/Games/DonkeyKongBananza --platform mac-app
 ```
 
-An update's folder alone will do (no `base/`), and so will `exefs/` and `romfs/` directly in the folder, as `nup extract` writes them, which count as `base/`. The app has no icon, because the folder holds none; `--icon <image>` (`ICON` in Spyder) gives it one. To turn such a folder into a NUP: `nup pack ~/Games/DonkeyKongBananza game.nup`.
+You can also pass a complete update folder directly, for example `~/Games/DonkeyKongBananza/updates/458752`. The script treats a folder with `exefs/` and `romfs/` at its root as `base/`, including folders made by `nup extract`. Use `--icon <image>` (`ICON` in Spyder) to supply an icon for the app. To turn a dump folder into a NUP, run `nup pack ~/Games/DonkeyKongBananza game.nup`. See [The packing script in detail](docs/development.md#the-packing-script-in-detail) for more options.
 
 ## Discussions
 
-Questions, how a game runs on your Mac or iPhone, and ideas go in [Discussions](https://github.com/seedds/nxnative/discussions); [Issues](https://github.com/seedds/nxnative/issues) are for bugs, with the log. Ocarina of Time's performance (frame rate, resolution, which Macs hold 60 fps) is followed in [Ocarina of Time: state on main](https://github.com/seedds/nxnative/discussions/1789).
+Use [Discussions](https://github.com/seedds/nxnative/discussions) for questions, ideas and reports on how games run on your Mac or iPhone. File bug reports in [Issues](https://github.com/seedds/nxnative/issues) and include the log. Follow frame rate, resolution and which Macs hold 60 fps in [Ocarina of Time: state on main](https://github.com/seedds/nxnative/discussions/1789).
+
+Packaged Mac and iOS apps for NVN games share new pipelines automatically and can download updated community lists from settings ([Prewarm contributions](docs/settings.md#prewarm-contributions)).
 
 ## For developers
 

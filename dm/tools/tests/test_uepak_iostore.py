@@ -1,7 +1,9 @@
 """IoStore shader resolution using synthetic TOCs, libraries and shader groups; no game files or keys."""
 import contextlib
+import errno
 import io
 import json
+import ntpath
 import os
 from pathlib import Path
 import struct
@@ -29,10 +31,10 @@ GROUP = chunk_id(2, uepak.IO_SHADER_CODE)
 OTHER = chunk_id(3, uepak.IO_SHADER_CODE)
 
 
-def library(groups):
-    """One shader per group: (chunk ID, decoded bytes, stored bytes), frequency pixel."""
+def library(groups, hash_size=20):
+    """One shader per group: (chunk ID, decoded bytes, stored bytes), frequency pixel. hash_size is 20 (SHA-1) or 8 (Unreal 4.27's xxHash64)."""
     n = len(groups)
-    b = struct.pack('<II', 1, 1) + bytes(20) + struct.pack('<I', n) + bytes(20 * n)
+    b = struct.pack('<II', 1, 1) + bytes(hash_size) + struct.pack('<I', n) + bytes(hash_size * n)
     b += struct.pack('<I', n) + b''.join(gid for gid, _, _ in groups)
     b += struct.pack('<III', 1, 0, n) + struct.pack('<I', n)
     b += b''.join(struct.pack('<Q', 3 | i << 4) for i in range(n))
@@ -41,21 +43,34 @@ def library(groups):
     return b + struct.pack(f'<I{n}I', n, *range(n))
 
 
-def container(root, name, chunks, encrypted=False, compressed=False, version=8, directory=b''):
-    """A minimal TOC with each chunk in a separate 4 KB block. Oodle's test stand-in is zlib."""
+def container(root, name, chunks, encrypted=False, compressed=False, version=8, directory=b'', part_size=0, key=None, guid=bytes(16)):
+    """A minimal TOC with each chunk in a separate 4 KB block. Oodle's test stand-in is zlib.
+    With part_size > 0, splits UCAS bytes across <name>.ucas and numbered <name>_s<k>.ucas partitions."""
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    head = bytearray(144); head[:16] = uepak.TOC_MAGIC; head[16] = version
-    struct.pack_into('<9I', head, 20, 144, len(chunks), len(chunks), 12, int(compressed), 32, 4096, len(directory), 1)
-    head[80] = (2 if encrypted else 0) | (8 if directory else 0)
     ids, ranges, blocks, data = bytearray(), bytearray(), bytearray(), bytearray()
     for i, (gid, raw) in enumerate(chunks):
         stored = zlib.compress(raw) if compressed else raw
+        payload = aes_encrypt(key, pad16(stored)) if key is not None else stored
+        if part_size and len(data) % part_size + len(payload) > part_size:
+            data += bytes(part_size - len(data) % part_size)
         ids += gid; ranges += (i * 4096).to_bytes(5, 'big') + len(raw).to_bytes(5, 'big')
         blocks += len(data).to_bytes(5, 'little') + len(stored).to_bytes(3, 'little') + len(raw).to_bytes(3, 'little') + bytes([int(compressed)])
-        data += stored
+        data += payload
+    nparts = max(1, (len(data) + part_size - 1) // part_size) if part_size else 1
+    head = bytearray(144); head[:16] = uepak.TOC_MAGIC; head[16] = version
+    struct.pack_into('<9I', head, 20, 144, len(chunks), len(chunks), 12, int(compressed), 32, 4096, len(directory), nparts)
+    head[64:80] = guid
+    head[80] = (2 if encrypted or key is not None else 0) | (8 if directory else 0)
+    if nparts > 1:
+        struct.pack_into('<Q', head, 88, part_size)
     path.write_bytes(head + ids + ranges + blocks + (b'Oodle' + bytes(27) if compressed else b'') + directory)
-    path.with_suffix('.ucas').write_bytes(data)
+    if nparts == 1:
+        path.with_suffix('.ucas').write_bytes(data)
+    else:
+        for k in range(nparts):
+            part = path.with_name(path.stem + ('.ucas' if not k else f'_s{k}.ucas'))
+            part.write_bytes(data[k * part_size:(k + 1) * part_size])
     return path
 
 
@@ -78,11 +93,11 @@ def directory(paths, mount='../../../'):
     return b + struct.pack('<i', len(strs)) + b''.join(fstr(x) for x in strs)
 
 
-def pak11(path, names):
-    """A version 11 pak's footer and encoded index, as far as uepak.inline_shaders reads them: only the directory index's names"""
+def pak11(path, names, version=11):
+    """A version 11 (or 12) pak's footer and encoded index, as far as uepak.inline_shaders reads them: only the directory index's names"""
     d = b''.join(n.encode() + b'\0' for n in names)
     index = fstr('../../../') + struct.pack('<iQ', len(names), 0) + struct.pack('<i', 0) + struct.pack('<iQQ', 1, 0, len(d)) + bytes(20)
-    path.write_bytes(d + index + bytes(16) + b'\0' + struct.pack('<IIQQ', uepak.PAK_MAGIC, 11, len(d), len(index)) + bytes(20) + bytes(32 * 5))
+    path.write_bytes(d + index + bytes(16) + b'\0' + struct.pack('<IIQQ', uepak.PAK_MAGIC, version, len(d), len(index)) + bytes(20) + bytes(32 * 5))
 
 
 def aes_encrypt(key, data):
@@ -97,11 +112,11 @@ def pad16(b):
     return b + bytes(-len(b) % 16)
 
 
-def pak11_encrypted(path, names, key, mount='../../../'):
+def pak11_encrypted(path, names, key, mount='../../../', guid=bytes(16)):
     """pak11 with its index and directory index encrypted (DRAGON BALL Sparking! ZERO); no names: the empty pak beside a container, mount point "/\""""
     d = pad16(b''.join(n.encode() + b'\0' for n in names))
     index = pad16(fstr(mount) + struct.pack('<iQ', len(names), 0) + struct.pack('<i', 0) + struct.pack('<iQQ', 1, 0, len(d)) + bytes(20))
-    path.write_bytes(aes_encrypt(key, d) + aes_encrypt(key, index) + bytes(16) + b'\1' + struct.pack('<IIQQ', uepak.PAK_MAGIC, 11, len(d), len(index)) + bytes(20) + bytes(32 * 5))
+    path.write_bytes(aes_encrypt(key, d) + aes_encrypt(key, index) + guid + b'\1' + struct.pack('<IIQQ', uepak.PAK_MAGIC, 11, len(d), len(index)) + bytes(20) + bytes(32 * 5))
 
 
 class IoStore(unittest.TestCase):
@@ -131,6 +146,53 @@ class IoStore(unittest.TestCase):
         self.assertEqual((out / entries[0]['name']).read_bytes(), (self.work / 'archives' / entries[0]['name']).read_bytes())
         self.assertEqual(json.loads((self.work / 'job.json').read_text())['records'], [])
 
+    def test_numbered_ucas_partitions_match_header_helper(self):
+        raw = b'LSLG-partitioned-shader-payload'
+        toc_path = container(self.romfs, 'Split.utoc', [(LIB, library([(GROUP, raw, raw)])), (GROUP, raw)], part_size=128)
+        toc = uepak.Toc(str(toc_path))
+        self.assertGreater(toc.parts, 1)
+        self.assertEqual(uepak.toc_ucas_paths(toc_path), toc.ucas_paths())
+        entries, records = self.run_job()
+        self.assertEqual((len(entries), records), (1, 0))
+        self.assertEqual(self.shaders(entries[0]), [raw])
+
+    def test_a_library_of_8_byte_hashes_is_read_like_one_of_sha1s(self):   # Godzilla: Destroy All Monsters Melee Remastered, Unreal 4.27 with xxHash64 shader hashes
+        raw = b'LSLG-eight-byte-hashes'
+        container(self.romfs, 'Game.utoc', [(LIB, library([(GROUP, raw, raw)], hash_size=8)), (GROUP, raw)])
+        entries, records = self.run_job()
+        self.assertEqual((len(entries), records), (1, 0)); self.assertEqual(self.shaders(entries[0]), [raw])
+        a = uepak.archive((self.work / 'archives' / entries[0]['name']).read_bytes())
+        self.assertEqual(len(a['shaders']), 1)
+
+    def test_an_exact_length_with_wrong_counts_does_not_select_the_hash_width(self):
+        # The map and shader group reference different index slots for the same shader.
+        # Both width interpretations reach EOF, but only the 8-byte one has matching group counts.
+        data = struct.pack('<II8sI8s', 1, 1, b'map hash', 1, b'shd hash')
+        data += struct.pack('<I12s', 1, GROUP)
+        data += struct.pack('<III', 1, 1, 1)   # map count, first index, shader count
+        data += struct.pack('<IQ', 1, 3)       # shader count, frequency and group
+        data += struct.pack('<IIIII', 1, 0, 1, 1, 1)
+        data += struct.pack('<III', 2, 0, 0)
+        container(self.romfs, 'Game.utoc', [(LIB, data), (GROUP, b'q')])
+        entries, records = self.run_job()
+        self.assertEqual((len(entries), records), (1, 0))
+        out = (self.work / 'archives' / entries[0]['name']).read_bytes()
+        a = uepak.archive(out)
+        self.assertEqual((a['maps'], a['indices'], out[a['code']:]), ([(1, 1)], [0, 0], b'q'))
+        self.assertEqual(out[8:28], b'map hash' + bytes(12))
+        self.assertEqual(out[32:52], b'shd hash' + bytes(12))
+
+    def test_a_pak_footer_of_version_12_is_read(self):
+        path = self.root / 'v12.pak'; pak11(path, ['Game/A.ushaderbytecode'], version=12)
+        with open(path, 'rb') as f: self.assertEqual(uepak.footer(f)[4], 12)
+        with open(path, 'rb') as f: self.assertEqual(uepak.pak_version(f), 12)
+        self.assertEqual(uepak.pak_shader_sources(str(path)), (False, True))
+
+    def test_version_12_refuses_the_legacy_footer_position(self):
+        file = io.BytesIO(bytes(21) + struct.pack('<IIQQ', uepak.PAK_MAGIC, 12, 0, 0) + bytes(20))
+        with self.assertRaisesRegex(ValueError, 'a version 12 pak footer with its magic 0x2c'):
+            uepak.footer(file)
+
     def test_patch_library_uses_base_and_patch_groups(self):
         base, updated = b'LSLG-unchanged', b'LSLG-updated'
         container(self.romfs, 'Game.utoc', [(LIB, library([(GROUP, base, base)])), (GROUP, base)])
@@ -138,6 +200,21 @@ class IoStore(unittest.TestCase):
         entries, records = self.run_job()
         self.assertEqual((len(entries), records), (1, 0))
         self.assertEqual(entries[0]['pak'], 'Game_0_P.utoc'); self.assertEqual(self.shaders(entries[0]), [base, updated])
+
+    def test_encrypted_libraries_and_groups_use_their_own_guids(self):
+        raw = b'LSLG-encrypted-base-group'
+        patch_guid = bytes(range(16))
+        patch_key = bytes(range(80, 112))
+        pak11_encrypted(self.romfs / 'Game.pak', [], self.KEY)
+        pak11_encrypted(self.romfs / 'Patch.pak', [], patch_key, guid=patch_guid)
+        container(self.romfs, 'Game.utoc', [(GROUP, raw)], key=self.KEY)
+        container(self.romfs, 'Game_0_P.utoc', [(LIB, library([(GROUP, raw, raw)]))], key=patch_key, guid=patch_guid)
+        container(self.romfs, 'Unrelated.utoc', [(OTHER, b'unused')], encrypted=True, guid=b'\xff' * 16)
+        img = bytes(0x1000) + self.KEY + patch_key + bytes(4)
+        with patch.object(uepak, 'nso_image', return_value=(img, 0x1000, len(img))):
+            entries, records = uepak.job(str(self.romfs), 'main', str(self.work), decode=lambda data, size: data)
+        self.assertEqual((len(entries), records), (1, 0))
+        self.assertEqual(self.shaders(entries[0]), [raw])
 
     def test_numeric_patch_priority_and_group_only_override(self):
         raw = b'LSLG-new'
@@ -223,6 +300,19 @@ class IoStore(unittest.TestCase):
         rec, ctl, code = self.sage()
         self.assertEqual(uepak.sage_record(rec), ('Global/FShader/0:/Engine/Private/X.usf|MainPS', ctl, code))
 
+    def test_lz4_shader_archive_accepts_switch_2_records(self):
+        import lz4.block
+
+        record, _, _ = self.sage()
+        compressed = lz4.block.compress(record, store_size=False)
+        archive = {'code': 0, 'shaders': [(0, len(compressed), len(record), 3)]}
+        self.assertEqual(uepak.lz4_shaders(compressed, archive), [record])
+
+        other = b'not a shader' * 40
+        compressed = lz4.block.compress(other, store_size=False)
+        archive = {'code': 0, 'shaders': [(0, len(compressed), len(other), 3)]}
+        self.assertIsNone(uepak.lz4_shaders(compressed, archive))
+
     def test_a_record_whose_lengths_disagree_is_refused(self):
         rec, ctl, code = self.sage()
         self.assertIsNone(uepak.sage_record(rec.replace(struct.pack('<I', len(code)) + code, struct.pack('<I', len(code) + 4) + code, 1)))
@@ -243,7 +333,74 @@ class IoStore(unittest.TestCase):
             with self.assertRaises(SystemExit): ss.ue_shaders(self.decoded_archive([(rec, 5)]), 'A')   # a pixel shader filed as compute
         with patch.object(ss, 'nvn2_stage', return_value='ms'), patch.object(ss, 'check', return_value=None):
             self.assertEqual(ss.ue_shaders(self.decoded_archive([(rec, 1)]), 'A')[0][1], 'ms')   # UE 5's 1 is mesh, UE 4's hull
+        with patch.object(ss, 'nvn2_stage', side_effect=['vs', 'ms', 'ps', 'gs', 'cs']), patch.object(ss, 'check', return_value=None):
+            got = ss.ue_shaders(self.decoded_archive([(rec, 0), (rec, 1), (rec, 5), (rec, 6), (rec, 7)]), 'A')   # UE 4 + Mesh/Amplification (FINAL FANTASY VII REBIRTH)
+            self.assertEqual([st for _, st, _, _ in got], ['vs', 'ms', 'ps', 'gs', 'cs'])
+        with patch.object(ss, 'nvn2_stage', side_effect=['ps', 'cs']), patch.object(ss, 'check', return_value=None):
+            with self.assertRaises(SystemExit): ss.ue_shaders(self.decoded_archive([(rec, 3), (rec, 7)]), 'A')   # mixing UE 5 pixel (3) with UE 4+Mesh compute (7)
         with self.assertRaises(SystemExit): ss.ue_shaders(self.decoded_archive([(b'neither' * 20, 3)]), 'A')
+
+    def test_lslg_ray_hit_group_keeps_both_modules(self):
+        codes = (b'\x11' * 16, b'\x22' * 32)
+        controls = []
+        for code in codes:
+            ctl = bytearray(0x68 + 8 + 16)
+            ctl[:8] = uepak.CTL_NVN2
+            ctl[0x56] = 8
+            struct.pack_into('<III', ctl, 0x5c, 8, 0x68, len(code))
+            controls.append(bytes(ctl))
+        code_blob, control_blob = b''.join(codes), b''.join(controls)
+        record = (b'LSLGS1\0\0' + struct.pack('<I', len(code_blob)) + code_blob
+                  + struct.pack('<I', len(control_blob)) + control_blob)
+        with patch.object(ss, 'check', return_value=None):
+            expected = [(f'A#UE0#RT{i}', 'rt', ctl, code) for i, (ctl, code) in enumerate(zip(controls, codes))]
+            self.assertEqual(ss.ue_shaders(self.decoded_archive([(record, 8)]), 'A'), expected)
+            with self.assertRaises(SystemExit): ss.ue_shaders(self.decoded_archive([(record, 6)]), 'A')
+        self.assertIsNone(uepak.lslg_rt_records(record[:-1]))
+
+    def untagged(self, code=ss.GFX_MAGIC + bytes(0x3c)):
+        """Unreal 4.27 Switch shaders without the 'LSLG' + stage tag: the same layout from its header on (code length, code, control length, control, tail)"""
+        ctl = ss.CTL_MAGIC + bytes(0x20 - 4) + struct.pack('<I', 0x880)
+        ctl += bytes(0x704 - 0x24) + struct.pack('<I', len(code)) + bytes(0x880 - 0x708)
+        return bytes(16) + struct.pack('<I', len(code)) + code + struct.pack('<I', len(ctl)) + ctl + bytes(24), ctl, code
+
+    def test_an_untagged_record_gives_its_control_and_code(self):
+        rec, ctl, code = self.untagged()
+        self.assertEqual(uepak.raw_record(rec), (ctl, code))
+        self.assertIsNone(uepak.lslg(rec))   # no tag: the LSLG reader leaves it alone
+
+    def test_an_untagged_record_with_extended_control_section_parses(self):
+        code = ss.CS_MAGIC + bytes(0x3c)
+        ext = b'!!NVcp5.0\n' + bytes(0x100 - 10)
+        ctl_size = 0x880 + len(ext)
+        ctl = (ss.CTL_MAGIC + bytes(0x20 - 4) + struct.pack('<I', ctl_size)
+               + bytes(0x704 - 0x24) + struct.pack('<I', len(code)) + bytes(0x880 - 0x708) + ext)
+        rec = bytes(32) + struct.pack('<I', len(code)) + code + struct.pack('<I', ctl_size) + ctl + bytes(33)
+        self.assertEqual(uepak.raw_record(rec), (ctl, code))
+        self.assertEqual(ss.ue_shaders(self.decoded_archive([(rec, 5)]), 'A'), [('A#UE0', 'cs', ctl, code)])
+        # Mismatch between record control length and ctl[+0x20] is still rejected
+        bad_ctl = ctl[:0x20] + struct.pack('<I', 0x880) + ctl[0x24:]
+        bad_rec = bytes(32) + struct.pack('<I', len(code)) + code + struct.pack('<I', ctl_size) + bad_ctl + bytes(33)
+        self.assertIsNone(uepak.raw_record(bad_rec))
+
+    def test_magic_in_the_shader_code_does_not_hide_the_control_section(self):
+        rec, ctl, code = self.untagged(ss.GFX_MAGIC + bytes(12) + ss.CTL_MAGIC + bytes(44))
+        self.assertEqual(ss.ue_shaders(self.decoded_archive([(rec, 3)]), 'A'), [('A#UE0', 'ps', ctl, code)])
+
+    def test_an_untagged_record_whose_lengths_disagree_is_refused(self):
+        rec, ctl, code = self.untagged()
+        self.assertIsNone(uepak.raw_record(rec.replace(struct.pack('<I', len(code)) + code, struct.pack('<I', len(code) + 4) + code, 1)))
+        self.assertIsNone(uepak.raw_record(b'no record here' * 8))
+        bad = rec.replace(struct.pack('<I', len(ctl)) + ctl, struct.pack('<I', len(ctl) + 1) + ctl, 1)
+        with self.assertRaisesRegex(SystemExit, 'no recognized Unreal shader record layout'):
+            ss.ue_shaders(self.decoded_archive([(bad, 3)]), 'A')
+
+    def test_an_archive_of_untagged_records_takes_the_stage_from_the_frequency(self):
+        rec, ctl, code = self.untagged()
+        self.assertEqual(ss.ue_shaders(self.decoded_archive([(rec, 3)]), 'A'), [('A#UE0', 'ps', ctl, code)])
+        self.assertEqual(ss.ue_shaders(self.decoded_archive([(rec, 0)]), 'A')[0][1], 'vs')
+        with self.assertRaisesRegex(SystemExit, 'has frequency 99'):
+            ss.ue_shaders(self.decoded_archive([(rec, 99)]), 'A')
 
     @staticmethod
     def table(streams):   # FShaderMapResourceCode: hashes, then {i32 length, code, i32 raw size, u8 frequency}
@@ -301,9 +458,83 @@ class IoStore(unittest.TestCase):
         container(self.romfs, 'Game.utoc', [(chunk_id(4, 5), b's')], version=8)
         self.assertFalse(uepak.inline_shaders(pak))   # one without export bundles
 
-    def test_a_pak_with_an_archive_or_only_configs_is_not_inline(self):
+    def test_inline_container_matches_windows_and_virtual_path_separators(self):
+        class FakeToc:
+            def __init__(self, path, libs=()):
+                self.path, self._libs = path, libs
+            def export_bundles(self): return [0]
+            def of_type(self, kind): return list(self._libs) if kind == uepak.IO_SHADER_LIBRARY else []
+
+        pak = r'C:\Games\Test\Content\Paks\Game.pak'
+        windows_folder = r'C:\Games\Test\Content\Paks'
+        virtual_folder = 'C:/Games/Test/Content/Paks'
+        walked_sub = False
+        opened = []
+
+        def fake_walk(top):
+            nonlocal walked_sub
+            self.assertEqual(top, windows_folder)
+            yield virtual_folder, ['Other'], ['Game.pak', 'PJ045-Sage.utoc']
+            walked_sub = True
+            yield virtual_folder + '/Other', [], ['Other.utoc']
+
+        def open_toc(path, libs=()):
+            opened.append(path)
+            return FakeToc(path, libs=libs)
+
+        class FakePath:
+            abspath = staticmethod(lambda p: pak)
+            dirname = staticmethod(lambda p: windows_folder)
+            join = staticmethod(lambda a, b: f'{a}/{b}')
+
+        class FakeOS:
+            path = FakePath()
+            walk = staticmethod(fake_walk)
+
+        with patch.object(uepak, 'os', FakeOS()):
+            with patch.object(uepak, 'Toc', side_effect=open_toc):
+                self.assertTrue(uepak.inline_in_containers(pak))
+            self.assertFalse(walked_sub)
+            self.assertEqual(opened, [virtual_folder + '/PJ045-Sage.utoc'])
+            opened.clear()
+            with patch.object(uepak, 'Toc', side_effect=lambda p: open_toc(p, libs=(1,))):
+                self.assertFalse(uepak.inline_in_containers(pak))
+            self.assertEqual(opened, [virtual_folder + '/PJ045-Sage.utoc'])
+
+    def test_inline_container_preserves_case_sensitive_romfs_lookup(self):
+        import romfs_image
+        toc_path = container(self.romfs, 'Game.utoc', [(chunk_id(1, uepak.IO_EXPORT_BUNDLE), b'b')], version=6)
+        toc_bytes = toc_path.read_bytes()
+        # Case-sensitive RomFS image with Paks/Game.pak (no container) and paks/Game.utoc (export bundles).
+        ents = [
+            [b'', None, True, 1, 2],
+            [b'Paks', None, True, 3, 1],
+            [b'paks', None, True, 4, 2],
+            [b'Game.pak', b'', False, 0, 0],
+            [b'Game.pak', b'', False, 0, 0],
+            [b'Game.utoc', toc_bytes, False, 0, 0],
+        ]
+        img = self.root / 'RomFS.img'
+        Path(romfs_image.write(ents, str(img), lambda data, out: out.write(data))).replace(img)
+        self.assertFalse(uepak.inline_in_containers(str(img / 'Paks/Game.pak')))
+        self.assertTrue(uepak.inline_in_containers(str(img / 'paks/Game.pak')))
+
+    def test_a_pak_with_an_archive_is_not_inline(self):
         self.assertFalse(uepak.inline_shaders(self.inline_pak(('Engine/GlobalShaderCache-X.bin', 'ShaderArchive-Global-X.ushaderbytecode'))))
-        self.assertFalse(uepak.inline_shaders(self.inline_pak(('Engine/Config/a.ini',))))
+
+    def test_a_content_only_pak_does_not_request_archive_preparation(self):
+        pak = self.inline_pak(('Engine/Config/a.ini', 'Game/Movies/a.usm'))
+        self.assertIsNone(uepak.inline_shaders(pak))
+        self.assertEqual(uepak.unreal_paks(str(self.romfs), inline=False), [])
+
+    def test_build_selects_iostore_libraries_beside_content_only_paks(self):
+        import profile_guess
+        self.inline_pak(('Engine/Config/a.ini',))
+        container(self.romfs, 'Game.utoc', [(LIB, b'l')])
+        with patch.object(profile_guess, 'nso', return_value=(b'',)), patch.object(profile_guess.nso_syms, 'dynsyms', return_value=[]):
+            sources = profile_guess.build_sources(self.root / 'ExeFS', self.romfs, ['main'])
+        self.assertTrue(sources['ue_decode'][0])
+        self.assertFalse(sources['ue_legacy'][0])
 
     KEY = bytes(range(40, 72))
 
@@ -381,6 +612,31 @@ class IoStore(unittest.TestCase):
             ss.ue_io_shaders(str(toc), 'Game.utoc', (0,), [])
         self.assertEqual(seen, [(raw, '/Game.utoc#Game/M_A.uasset')])
 
+    def test_pak_and_iostore_names_keep_slashes_under_windows_os_path(self):
+        class _WinOS:
+            sep = '\\'
+            path = ntpath
+            def __getattr__(self, name): return getattr(os, name)
+
+        win_os = _WinOS()
+        toc = container(self.romfs, 'Game.utoc', [(chunk_id(1, uepak.IO_EXPORT_BUNDLE), b'b')], version=5,
+                        directory=directory({0: 'HUD/T_A.uasset'}, '../../../Game/Content/L10N/ja/'))
+        parsed = uepak.Toc(str(toc))
+        with patch.object(uepak, 'os', win_os):
+            self.assertEqual(parsed.names(), {0: 'Game/Content/L10N/ja/HUD/T_A.uasset'})
+
+        class _StubPak:
+            mount = '../../../'
+            def read(self, name, decode=None): return b'payload'
+
+        key = str(self.romfs / 'pakchunk0-Switch.pak')
+        ss._PAKS[key] = _StubPak(); self.addCleanup(ss._PAKS.pop, key, None)
+        seen = []
+        with patch.object(ss, 'os', win_os), \
+             patch.object(ss, 'ue_inline_shaders', side_effect=lambda d, label, out: seen.append((d, label))):
+            ss.ue_legacy_shaders(key, 'pakchunk0-Switch.pak', ('Engine/GlobalShaderCache-SF_GLSL_SWITCH.bin',), [])
+        self.assertEqual(seen, [(b'payload', '/pakchunk0-Switch.pak#Engine/GlobalShaderCache-SF_GLSL_SWITCH.bin')])
+
 
 FAKE_HOST = """#!/bin/sh
 ''''exec "{python}" -I "$0" "$@" #'''
@@ -404,9 +660,7 @@ class OodleTables(unittest.TestCase):
         self.host()
 
     def stop(self):
-        if ss._OODLE:
-            p = ss._OODLE[0]; assert p.stdin
-            p.stdin.close(); p.wait(); ss._OODLE = None
+        ss.oodle_stop()
 
     def host(self, say='', gone=False):
         self.stop()
@@ -494,6 +748,58 @@ class OodleTables(unittest.TestCase):
     def test_a_game_with_no_decoder_has_no_table(self):
         self.host(say='DM_OODLE_JOB: main has no "OodleLZ_Decompress" name and no streaming decoder to find (0 functions)', gone=True)
         self.assertEqual(self.scan(bytes(16) + self.export()), [])
+
+    def test_a_host_that_exits_before_the_request_is_cleaned_up(self):
+        self.host(say='DM_OODLE_JOB: main has no "OodleLZ_Decompress" name and no streaming decoder to find (0 functions)', gone=True)
+        popen = ss.subprocess.Popen
+        def exited(*a, **kw):
+            p = popen(*a, **kw); p.wait()
+            return p
+        with patch.object(ss.subprocess, 'Popen', side_effect=exited) as spawn:
+            self.assertEqual(self.scan(bytes(16) + self.export()), [])
+            assert ss._OODLE is not None
+            self.assertIsNone(ss._OODLE[0])
+            self.assertEqual(self.scan(bytes(16) + self.export()), [])
+            self.assertEqual(spawn.call_count, 1)
+        self.stop()
+
+    def test_oodle_pipe_einval_reports_host_output_and_closes_cleanly(self):
+        # On Windows, writing/flushing/closing a pipe to an exited child raises OSError(EINVAL) rather than BrokenPipeError.
+        class DeadPipe:
+            closed = False
+            def write(self, data): return len(data)
+            def flush(self): raise OSError(errno.EINVAL, 'Invalid argument')
+            def close(self):
+                self.closed = True
+                raise OSError(errno.EINVAL, 'Invalid argument')
+        class FakeProc:
+            def __init__(self):
+                self.stdin, self.stdout, self.waited = DeadPipe(), io.BytesIO(b''), False
+            def poll(self): return None
+            def wait(self, timeout=None): self.waited = True; return 1
+            def kill(self): self.waited = True
+
+        # shader_split.oodle_ask + _oodle_close
+        proc = FakeProc()
+        err = io.BytesIO(b'windows oodle died\n')
+        ss._OODLE = (proc, err)
+        try:
+            self.assertEqual(ss.oodle_ask(b'x', 4), (None, True))
+            self.assertTrue(proc.waited)
+            self.assertTrue(proc.stdin.closed)
+            self.assertIn('windows oodle died', ss.oodle_said())
+        finally:
+            ss._OODLE = None
+
+        # uepak.OodleHost.__call__ + close
+        proc2 = FakeProc()
+        with patch('subprocess.Popen', return_value=proc2), patch('tempfile.TemporaryFile', return_value=io.BytesIO(b'uepak oodle died\n')):
+            host = uepak.OodleHost('host', 'mods')
+        with self.assertRaisesRegex(ValueError, r"the game's Oodle in the Mac host failed.*\n.*uepak oodle died"):
+            host(b'x', 4)
+        host.close()
+        self.assertTrue(proc2.waited)
+        self.assertTrue(proc2.stdin.closed)
 
     def test_a_package_that_does_not_read_costs_only_itself(self):
         bad = bytes(16) + self.table([self.real(), (struct.pack('<q', 0xb8c), 30650, 0)])

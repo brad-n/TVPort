@@ -1,0 +1,331 @@
+// Alias-scope tracking for relaxed draw passes (ad_pass, ad_note, ad_draw, ad_draw_stage in nvn_mtl.m):
+// checks heap-aliased attachment/resolve detection, pool-relative slot texture handles across vertex,
+// domain, task/mesh, lean-geometry and fragment stages (including S.rast_discard and late g_treg resolution),
+// bindless image/texture reads, read-only storage buffers (sb_ro), task/mesh/lean-geometry storage writers,
+// descriptor release on rp_end, and zero bookkeeping when draw_barriers is full.
+#include "../nvn/nvn_mtl.m"
+uint64_t g_t0_ns;
+int dm_guest_as_contains(uintptr_t address) { (void)address; return 0; }
+void *front_metal_layer(void) { return NULL; }
+module_t *module_of(const void *p) { (void)p; return NULL; }
+module_t *g_mod; int g_nmod;
+void svc_thread_dump(void) {}
+uint64_t now_ns(void) { return bp_now(); }
+
+static int checks, failed;
+#define CHECK(label, c) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); } } while (0)
+
+static void reg_view(int tid, id<MTLTexture> tex) {
+    os_unfair_lock_lock(&g_rmu);
+    if (tid >= g_ntreg) {
+        int nc = tid + 16;
+        g_treg = realloc_or_die(g_treg, (size_t)nc * sizeof *g_treg, "t_alias_scope treg");
+        memset(g_treg + g_ntreg, 0, (size_t)(nc - g_ntreg) * sizeof *g_treg);
+        g_ntreg = nc;
+    }
+    if (g_treg[tid].view) { CFRelease(g_treg[tid].view); g_treg[tid].view = NULL; }
+    g_treg[tid].ok = 1;
+    g_treg[tid].view = (void *)CFBridgingRetain(tex);
+    atomic_store_explicit(&g_tser[tid], 1, memory_order_release);
+    os_unfair_lock_unlock(&g_rmu);
+}
+
+int main(void) { @autoreleasepool {
+    mtl_init();
+    if (!g_dev) { fprintf(stderr, "FAIL: no Metal device\n"); return 1; }
+
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate;
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    MTLSizeAndAlign sa = [g_dev heapTextureSizeAndAlignWithDescriptor:td];
+    MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+    hd.type = MTLHeapTypePlacement;
+    hd.storageMode = MTLStorageModePrivate;
+    hd.size = sa.size;
+    id<MTLHeap> heap = [g_dev newHeapWithDescriptor:hd];
+    id<MTLTexture> t1 = [heap newTextureWithDescriptor:td offset:0];
+    id<MTLTexture> t2 = [heap newTextureWithDescriptor:td offset:0];
+    id<MTLTexture> t1_view = [t1 newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+    id<MTLTexture> t2_view = [t2 newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
+    id<MTLTexture> own = [g_dev newTextureWithDescriptor:td];
+    id<MTLBuffer> buf = [g_dev newBufferWithLength:64 * 256 options:MTLResourceStorageModeShared];
+    MTLTextureDescriptor *btd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
+    btd.storageMode = MTLStorageModeShared;
+    btd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> btex = [buf newTextureWithDescriptor:btd offset:0 bytesPerRow:256];
+    res_add(heap); res_add(t1); res_add(t2); res_add(t1_view); res_add(t2_view); res_add(own); res_add(buf); res_add(btex);
+
+    int game_mode = barrier_game();
+
+    if (!game_mode) {
+        // Under draw_barriers full, enc_r_begin_pass and ad_draw must skip bookkeeping.
+        mtl_sub_begin();
+        ad_clear();
+        uint64_t wr0 = g_ad_wr, imgw0 = g_ad_imgw;
+        MTL4RenderPassDescriptor *pd = [MTL4RenderPassDescriptor new];
+        pd.colorAttachments[0].texture = t1; pd.colorAttachments[0].loadAction = MTLLoadActionClear; pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        g_enc = enc_r_begin_pass(pd);
+        CHECK("full mode: enc_r_begin_pass does not retain g_ad_pd", g_ad_pd == nil);
+        CHECK("full mode: enc_r_begin_pass skips ad_note", g_ad_wr == wr0 && g_ad_n == 0);
+        NvProg *pr = [NvProg new]; NvShader *fs = [NvShader new]; fs->stage = 1;
+        fs->rf.nb = 1; fs->rf.b[0].kind = NVN_RB_IMGP; fs->rf.b[0].rw = 1;
+        pr->sh[1] = fs;
+        ad_draw(pr);
+        CHECK("full mode: ad_draw skips bookkeeping", g_ad_imgw == imgw0 && !g_ad_all);
+        rp_end();
+        mtl_sub_commit();
+        mtl_finish();
+        printf("t_alias_scope (full): %d checks, %d failed\n", checks, failed);
+        return failed != 0;
+    }
+
+    // 1. ad_note / ad_pass: same texture vs aliased texture, views, resolveTexture, DontCare, buffer-backed.
+    ad_clear();
+    MTL4RenderPassDescriptor *d_dc = [MTL4RenderPassDescriptor new];
+    d_dc.colorAttachments[0].texture = t1; d_dc.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+    ad_note(d_dc);
+    CHECK("DontCare store does not dirty heap", g_ad_n == 0 && !g_ad_all);
+
+    MTL4RenderPassDescriptor *d1 = [MTL4RenderPassDescriptor new];
+    d1.colorAttachments[0].texture = t1; d1.colorAttachments[0].storeAction = MTLStoreActionStore;
+    ad_note(d1);
+    CHECK("Store to heap texture dirties one heap", g_ad_n == 1 && !g_ad_all);
+    CHECK("Same texture attachment needs no flush", ad_pass(d1) == 0);
+
+    MTL4RenderPassDescriptor *d1v = [MTL4RenderPassDescriptor new];
+    d1v.colorAttachments[0].texture = t1_view;
+    CHECK("View of same texture needs no flush", ad_pass(d1v) == 0);
+
+    MTL4RenderPassDescriptor *d2 = [MTL4RenderPassDescriptor new];
+    d2.colorAttachments[0].texture = t2;
+    CHECK("Aliased texture on dirty heap needs flush", ad_pass(d2) == 1);
+
+    MTL4RenderPassDescriptor *d2v = [MTL4RenderPassDescriptor new];
+    d2v.colorAttachments[0].texture = t2_view;
+    CHECK("View of aliased texture on dirty heap needs flush", ad_pass(d2v) == 1);
+
+    MTL4RenderPassDescriptor *d_res = [MTL4RenderPassDescriptor new];
+    d_res.colorAttachments[0].texture = own;
+    d_res.colorAttachments[0].resolveTexture = t2;
+    CHECK("Aliased resolveTexture on dirty heap needs flush", ad_pass(d_res) == 1);
+
+    MTL4RenderPassDescriptor *d_own = [MTL4RenderPassDescriptor new];
+    d_own.colorAttachments[0].texture = own; d_own.colorAttachments[0].loadAction = MTLLoadActionClear; d_own.colorAttachments[0].storeAction = MTLStoreActionStore;
+    CHECK("Unrelated own-storage attachment needs no flush", ad_pass(d_own) == 0);
+
+    MTL4RenderPassDescriptor *d_buf = [MTL4RenderPassDescriptor new];
+    d_buf.colorAttachments[0].texture = btex; d_buf.colorAttachments[0].storeAction = MTLStoreActionStore;
+    ad_note(d_buf);
+    CHECK("Buffer-backed attachment marks all dirty", g_ad_all == 1);
+
+    // 2. Real relaxed pass + ad_draw tests (with aliases active so resource_vis has ResourceAlias).
+    atomic_fetch_add(&g_image_heap_n, 1);
+    mtl_sub_begin();
+
+    // Pass 1 (full barrier): stores to t1 on heap.
+    MTL4RenderPassDescriptor *p1 = [MTL4RenderPassDescriptor new];
+    p1.colorAttachments[0].texture = t1; p1.colorAttachments[0].loadAction = MTLLoadActionClear; p1.colorAttachments[0].storeAction = MTLStoreActionStore;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(p1);
+    CHECK("Pass 1 retains g_ad_pd while open", g_ad_pd == p1);
+    rp_end();
+    CHECK("rp_end clears g_ad_pd and g_ad_relaxed", g_ad_pd == nil && g_ad_relaxed == 0);
+    CHECK("Pass 1 left heap dirty with t1", g_ad_n == 1 && !g_ad_all && g_last_end_relaxed == 1);
+
+    // Pass 2 (relaxed, unrelated attachment): fragment NVN_RB_TEX with S.tex_base != 0 reading t2 must flush mid-pass.
+    S.tex_base = 64;
+    reg_view(64 + 5, t2_view);
+    S.tex[1][0] = 5;   // pool-relative handle 5 -> host tid 69
+    NvProg *p_tex = [NvProg new]; NvShader *fs_tex = [NvShader new]; fs_tex->stage = 1;
+    fs_tex->rf.nb = 1; fs_tex->rf.b[0].kind = NVN_RB_TEX; fs_tex->rf.b[0].reg = 0;
+    p_tex->sh[1] = fs_tex;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    CHECK("Pass 2 begins relaxed without entry flush", g_ad_relaxed == 1 && g_ad_flushed == 0);
+    uint64_t mid0 = g_ad_mid;
+    ad_draw(p_tex);
+    CHECK("S.tex_base != 0 fragment texture on dirty heap triggers mid-pass flush", g_ad_mid == mid0 + 1 && g_ad_flushed == 1);
+    rp_end();
+
+    // Pass 3 (relaxed): dirty heap with t1 again, then test pool slot 0 (tex_slot0_id) in fragment shader.
+    ad_clear(); ad_note(d1);
+    reg_view(64, t2);   // pool slot 0 of pool starting at S.tex_base = 64
+    S.tex[1][0] = 1ull << 20;   // nonzero sampler, texture ID 0 -> resolves via tex_slot0_id()
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    mid0 = g_ad_mid;
+    ad_draw(p_tex);
+    CHECK("Pool slot 0 fragment texture on dirty heap triggers mid-pass flush", g_ad_mid == mid0 + 1 && g_ad_flushed == 1);
+    rp_end();
+
+    // Pass 4 (relaxed): NVN_RB_IMGP read-only in fragment shader triggers mid-pass unnamed flush.
+    ad_clear(); ad_note(d1);
+    NvProg *p_imgp_rd = [NvProg new]; NvShader *fs_imgp_rd = [NvShader new]; fs_imgp_rd->stage = 1;
+    fs_imgp_rd->rf.nb = 1; fs_imgp_rd->rf.b[0].kind = NVN_RB_IMGP; fs_imgp_rd->rf.b[0].rw = 0;
+    p_imgp_rd->sh[1] = fs_imgp_rd;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    uint64_t midbl0 = g_ad_mid_bl, imgw0 = g_ad_imgw;
+    ad_draw(p_imgp_rd);
+    CHECK("Read-only NVN_RB_IMGP in fragment shader triggers unnamed mid-pass flush", g_ad_mid_bl == midbl0 + 1 && g_ad_flushed == 1 && g_ad_imgw == imgw0 && !g_ad_all);
+    rp_end();
+
+    // Pass 5 (relaxed): writable NVN_RB_IMGP marks all dirty and counts image writer.
+    ad_clear();
+    NvProg *p_imgp_wr = [NvProg new]; NvShader *fs_imgp_wr = [NvShader new]; fs_imgp_wr->stage = 1;
+    fs_imgp_wr->rf.nb = 1; fs_imgp_wr->rf.b[0].kind = NVN_RB_IMGP; fs_imgp_wr->rf.b[0].rw = 1;
+    p_imgp_wr->sh[1] = fs_imgp_wr;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    imgw0 = g_ad_imgw;
+    ad_draw(p_imgp_wr);
+    CHECK("Writable NVN_RB_IMGP marks g_ad_all and counts image writer", g_ad_imgw == imgw0 + 1 && g_ad_all == 1);
+    rp_end();
+
+    // Pass 6 (relaxed): sb_ro read-only storage buffer does NOT mark all dirty.
+    ad_clear();
+    NvProg *p_sbro = [NvProg new]; NvShader *vs_sbro = [NvShader new]; vs_sbro->stage = 0;
+    vs_sbro->rf.nb = 1; vs_sbro->rf.b[0].kind = NVN_RB_SBUFP; vs_sbro->rf.b[0].reg = 2; vs_sbro->rf.b[0].rw = 1;
+    vs_sbro->sb_ro = 1u << 2;
+    p_sbro->sh[0] = vs_sbro;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    uint64_t sbufw0 = g_ad_sbufw;
+    ad_draw(p_sbro);
+    CHECK("sb_ro storage buffer does not dirty g_ad_all", g_ad_sbufw == sbufw0 && g_ad_all == 0);
+    rp_end();
+
+    // Pass 7 (relaxed): mesh shader storage buffer write via g_mtk.on (stripped from raster NvProg).
+    ad_clear();
+    NvProg *p_raster = [NvProg new];
+    NvShader *ms_wr = [NvShader new]; ms_wr->stage = 4;
+    ms_wr->rf.nb = 1; ms_wr->rf.b[0].kind = NVN_RB_SBUFP; ms_wr->rf.b[0].reg = 0; ms_wr->rf.b[0].rw = 1;
+    g_mtk.on = 1; g_mtk.ts = nil; g_mtk.ms = ms_wr;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    sbufw0 = g_ad_sbufw;
+    ad_draw(p_raster);
+    CHECK("Mesh shader storage write under g_mtk.on marks g_ad_all", g_ad_sbufw == sbufw0 + 1 && g_ad_all == 1);
+    g_mtk.on = 0; g_mtk.ms = nil;
+    rp_end();
+
+    // Pass 8 (relaxed): lean geometry shader storage image write via g_geo_mesh.on (stripped from raster NvProg).
+    ad_clear();
+    NvShader *gs_wr = [NvShader new]; gs_wr->stage = 2;
+    gs_wr->rf.nb = 1; gs_wr->rf.b[0].kind = NVN_RB_IMG; gs_wr->rf.b[0].reg = 0; gs_wr->rf.b[0].rw = 1;
+    g_geo_mesh.on = 1; g_geo_mesh.lean = gs_wr;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    imgw0 = g_ad_imgw;
+    ad_draw(p_raster);
+    CHECK("Lean geometry image write under g_geo_mesh.on marks g_ad_all", g_ad_imgw == imgw0 + 1 && g_ad_all == 1);
+    g_geo_mesh.on = 0; g_geo_mesh.lean = nil;
+    rp_end();
+
+    // Pass 9 (relaxed): vertex-stage NVN_RB_TEX reading an aliased texture on a dirty heap must flush mid-pass (also with S.rast_discard = 1).
+    ad_clear(); ad_note(d1);
+    S.tex[0][0] = 5;   // pool-relative handle 5 -> host tid 69 (t2_view on heap)
+    NvProg *p_vs_tex = [NvProg new]; NvShader *vs_tex = [NvShader new]; vs_tex->stage = 0;
+    vs_tex->rf.nb = 1; vs_tex->rf.b[0].kind = NVN_RB_TEX; vs_tex->rf.b[0].reg = 0;
+    p_vs_tex->sh[0] = vs_tex;
+    S.rast_discard = 1;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    mid0 = g_ad_mid;
+    ad_draw(p_vs_tex);
+    CHECK("Vertex-stage slot texture on dirty heap triggers mid-pass flush (rast_discard=1)", g_ad_mid == mid0 + 1 && g_ad_flushed == 1);
+    S.rast_discard = 0;
+    rp_end();
+
+    // Pass 10 (relaxed): vertex-stage bindless read (NVN_RB_TEXU) triggers unnamed mid-pass flush, while fragment-only bindless read is skipped under rast_discard=1.
+    ad_clear(); ad_note(d1);
+    NvProg *p_fs_bl = [NvProg new]; NvShader *fs_bl = [NvShader new]; fs_bl->stage = 1;
+    fs_bl->rf.nb = 1; fs_bl->rf.b[0].kind = NVN_RB_TEXU; fs_bl->rf.b[0].reg = 0;
+    p_fs_bl->sh[1] = fs_bl;
+    S.rast_discard = 1;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    midbl0 = g_ad_mid_bl;
+    ad_draw(p_fs_bl);
+    CHECK("Fragment-only bindless read skipped under rast_discard=1", g_ad_mid_bl == midbl0 && g_ad_flushed == 0);
+    NvProg *p_vs_bl = [NvProg new]; NvShader *vs_bl = [NvShader new]; vs_bl->stage = 0;
+    vs_bl->rf.nb = 1; vs_bl->rf.b[0].kind = NVN_RB_TEXU; vs_bl->rf.b[0].reg = 0;
+    p_vs_bl->sh[0] = vs_bl;
+    ad_draw(p_vs_bl);
+    CHECK("Vertex-stage bindless read triggers unnamed mid-pass flush (rast_discard=1)", g_ad_mid_bl == midbl0 + 1 && g_ad_flushed == 1);
+    S.rast_discard = 0;
+    rp_end();
+
+    // Pass 11 (relaxed): domain shader in pr->sh[0] (stage == 4) reads S.tex[4] and flushes on dirty heap.
+    ad_clear(); ad_note(d1);
+    S.tex[4][1] = 5;
+    NvProg *p_tes_tex = [NvProg new]; NvShader *tes_tex = [NvShader new]; tes_tex->stage = 4;
+    tes_tex->rf.nb = 1; tes_tex->rf.b[0].kind = NVN_RB_TEX; tes_tex->rf.b[0].reg = 1;
+    p_tes_tex->sh[0] = tes_tex;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    mid0 = g_ad_mid;
+    ad_draw(p_tes_tex);
+    CHECK("Domain shader (pr->sh[0], stage 4) slot texture triggers mid-pass flush", g_ad_mid == mid0 + 1 && g_ad_flushed == 1);
+    rp_end();
+
+    // Pass 12 (relaxed): unresolved task shader slot texture does not poison g_ad_seen; once resolved, ad_draw flushes.
+    ad_clear(); ad_note(d1);
+    S.tex[3][0] = 6;   // host tid 70 (not in g_treg yet)
+    NvShader *ts_tex = [NvShader new]; ts_tex->stage = 3;
+    ts_tex->rf.nb = 1; ts_tex->rf.b[0].kind = NVN_RB_TEX; ts_tex->rf.b[0].reg = 0;
+    g_mtk.on = 1; g_mtk.ts = ts_tex; g_mtk.ms = nil;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    mid0 = g_ad_mid;
+    ad_draw(p_raster);
+    CHECK("Unresolved task slot texture does not poison seen cache", g_ad_mid == mid0 && g_ad_flushed == 0);
+    reg_view(64 + 6, t2_view);
+    ad_draw(p_raster);
+    CHECK("Task shader slot texture triggers mid-pass flush via ad_draw once resolved", g_ad_mid == mid0 + 1 && g_ad_flushed == 1);
+    g_mtk.on = 0; g_mtk.ts = nil;
+    rp_end();
+
+    // Pass 13 (relaxed): lean geometry shader slot texture triggers mid-pass flush.
+    ad_clear(); ad_note(d1);
+    S.tex[2][0] = 5;
+    NvShader *gs_tex = [NvShader new]; gs_tex->stage = 2;
+    gs_tex->rf.nb = 1; gs_tex->rf.b[0].kind = NVN_RB_TEX; gs_tex->rf.b[0].reg = 0;
+    g_geo_mesh.on = 1; g_geo_mesh.lean = gs_tex;
+    g_stat_pass++;
+    g_enc = enc_r_begin_pass(d_own);
+    mid0 = g_ad_mid;
+    ad_draw(p_raster);
+    CHECK("Lean geometry slot texture triggers mid-pass flush", g_ad_mid == mid0 + 1 && g_ad_flushed == 1);
+    g_geo_mesh.on = 0; g_geo_mesh.lean = nil;
+    rp_end();
+
+    // Pass 14 (relaxed): single-tenant NvRecycledHeap does not dirty g_ad[]; pairing (aliased=1) or external reuse dirties it.
+    {
+        ad_clear();
+        id<MTLTexture> rht = rh_place(td);
+        CHECK("rh_place allocates single-tenant recycled texture", rht != nil);
+        if (rht) {
+            res_add(rht);
+            MTL4RenderPassDescriptor *drh = [MTL4RenderPassDescriptor new];
+            drh.colorAttachments[0].texture = rht; drh.colorAttachments[0].loadAction = MTLLoadActionClear; drh.colorAttachments[0].storeAction = MTLStoreActionStore;
+            ad_note(drh);
+            CHECK("Single-tenant NvRecycledHeap does not dirty g_ad", g_ad_n == 0 && !g_ad_all);
+            NvRecycledHeap *rh_owner = objc_getAssociatedObject(rht, &g_rh_owner_key);
+            CHECK("NvRecycledHeap starts unaliased", rh_owner != nil && !atomic_load_explicit(&rh_owner->aliased, memory_order_acquire));
+            atomic_store_explicit(&rh_owner->aliased, 1, memory_order_release);
+            atomic_store_explicit(&g_ad_ext_dirty, 1, memory_order_release);
+            CHECK("External dirty flag triggers entry flush via ad_pass", ad_pass(d_own) == 1 && g_ad_all == 1);
+            ad_clear();
+            ad_note(drh);
+            CHECK("Aliased NvRecycledHeap dirties g_ad", g_ad_n == 1 && !g_ad_all);
+        }
+    }
+
+    mtl_sub_commit();
+    mtl_finish();
+    atomic_fetch_sub(&g_image_heap_n, 1);
+
+    printf("t_alias_scope (game): %d checks, %d failed\n", checks, failed);
+    return failed != 0;
+} }

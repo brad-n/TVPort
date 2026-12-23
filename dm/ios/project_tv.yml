@@ -14,7 +14,7 @@ targets:
     platform: tvOS
     sources:
       - path: Sources
-        excludes: [Info.plist, Launcher.swift, LauncherRow.swift, LauncherSettings.swift, GameMenu.swift, DmHostingController.swift, DmIOS-Bridging-Header.h, SaveSync.m, CloudSaves.m]
+        excludes: [Info.plist, Launcher.swift, LauncherRow.swift, LauncherSettings.swift, GameMenu.swift, DmHostingController.swift, LauncherUsers.swift, DmIOS-Bridging-Header.h, SaveSync.m, CloudSaves.m]
       - path: SourcesTV
       - path: Gen/embed.S
       - path: Gen/dm          # Rewriter tables (*.fixups.tsv / gates / cuts / obs) + shader map / c1 list / warm-up list
@@ -26,6 +26,7 @@ targets:
         compilerFlags: "-Dmain=dm_main"
     dependencies:
       - sdk: libcompression.tbd   # SourcesTV/TVSaves.m
+      - sdk: Photos.framework     # front_ios.m front_screenshot_take
     postBuildScripts:
       - name: Copy game resources
         script: /bin/bash "${SRCROOT}/tools/stage_resources.sh"
@@ -44,6 +45,10 @@ targets:
           - CFBundleURLName: ${DM_BUNDLE_ID}
             CFBundleURLSchemes:
               - ${DM_URL_SCHEME}            # switchtv-<title ID in lowercase>, set by build_ipa.sh
+        NSLocalNetworkUsageDescription: "Finds other players on this Wi-Fi for local play."
+        NSBonjourServices:
+          - _http._tcp   # dm/host/lan_discovery.m: HTTP discovery on Wi-Fi (dm_lan_peers.h)
+        NSPhotoLibraryAddUsageDescription: "Saves the screenshots you take in the game to your photo library."   # front_ios.m front_screenshot_take (controller Capture / Share button)
         GCSupportsControllerUserInteraction: true   # Physical controllers (GameController)
         GCSupportedGameControllers:
           - ProfileName: ExtendedGamepad
@@ -62,6 +67,8 @@ targets:
       CODE_SIGN_STYLE: Automatic
       ENABLE_USER_SCRIPT_SANDBOXING: NO    # the game's files live on the external drive
       DM_COPY_GAME_RESOURCES: YES
+      CLANG_CXX_LANGUAGE_STANDARD: c++17
+      CLANG_CXX_LIBRARY: libc++
       SYMROOT: $(DM_XCODE_OUTPUT_ROOT)/Build/Products
       OBJROOT: $(DM_XCODE_OUTPUT_ROOT)/Build/Intermediates.noindex
       # Workspaces can override SYMROOT/OBJROOT. Keep app bundles and compiles separate even then.

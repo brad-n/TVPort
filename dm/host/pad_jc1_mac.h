@@ -21,7 +21,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-enum { JC1_HANDSHAKE_STEPS = 8 };
+enum { JC1_HANDSHAKE_STEPS = JC1_HANDSHAKE_SUBS + 1 };   // the subcommands, then the lights
 static const uint64_t JC1_STEP_NS = 60000000, JC1_WAIT_NS = 1000000000, JC1_WAIT_MAX_NS = 8000000000;
 #define JC1_RUMBLE_TICK_NS 15000000ull
 typedef struct jc1_pad jc1_pad;
@@ -41,7 +41,7 @@ typedef struct jc1_dev {
 } jc1_dev;
 struct jc1_pad {
     jc1_dev *side[2]; char name[32];
-    int player; uint32_t told;      // the player and the sides last given to the npad layer (jc1_pad_sync)
+    int player, alone; uint32_t told;      // the player, intentional-split flag and sides/flags last given to the npad layer (jc1_pad_sync)
     struct jc1_pad *next;
 };
 
@@ -81,30 +81,20 @@ static void jc1_send(jc1_dev *d, uint8_t sub, const uint8_t *arg, size_t n) {
     jc1_write(d, out, sizeof out, sub);
 }
 static void jc1_lights(jc1_dev *d) {
-    int pl = d->pad ? jc1pad_player(d->pad) : -1; uint8_t pat = jc1_led_pattern(pl);
+    int pl = d->pad ? jc1pad_player(d->pad) : -1;
+    uint32_t id = pl < 0 ? 0xffffffffu : dm_joy_npad(pl, d->right);
+    uint8_t pat = jc1_led_pattern(id < 8 ? (int)id : pl);
     if (d->lights == pat) return;
     d->lights = pat; jc1_send(d, JC1_SUB_LEDS, &pat, 1);
 }
-// The order matters (report mode before the sensor, and the controller drops a subcommand that comes too soon): device info, standard full mode, EnableIMU, the vibration, the
-// factory IMU calibration read, the stick calibrations (factory, then the user's), then the player lights, 60 ms apart as the console's. Each step is its own main-queue block, so
-// the run loop (the front end's input among it) never waits on the controller; a device removed in between is no longer found by its id.
+// The console's handshake (jc1_handshake_report), then the player lights, 60 ms apart as the console's. Each step is its own main-queue block, so the run loop (the front end's
+// input among it) never waits on the controller; a device removed in between is no longer found by its id.
 static void jc1_step(uint64_t id) {
     jc1_dev *d = jc1_by_id(id);
     if (!d || !d->steps) return;
-    const uint8_t mode = JC1_INPUT_MODE_FULL, on = 1;
-    const uint8_t imu[5] = {(uint8_t)(JC1_SPI_IMU_CAL & 0xff), (uint8_t)(JC1_SPI_IMU_CAL >> 8 & 0xff), 0, 0, JC1_IMU_CAL_LEN};
-    const uint8_t fac[5] = {(uint8_t)(PAD_PRO_SPI_FACTORY & 0xff), (uint8_t)(PAD_PRO_SPI_FACTORY >> 8 & 0xff), 0, 0, PAD_PRO_SPI_FACTORY_LEN};
-    const uint8_t usr[5] = {(uint8_t)(PAD_PRO_SPI_USER & 0xff), (uint8_t)(PAD_PRO_SPI_USER >> 8 & 0xff), 0, 0, PAD_PRO_SPI_USER_LEN};
-    switch (JC1_HANDSHAKE_STEPS - d->steps--) {
-    case 0: jc1_send(d, JC1_SUB_DEVICE_INFO, NULL, 0); break;
-    case 1: jc1_send(d, JC1_SUB_INPUT_MODE, &mode, 1); break;
-    case 2: jc1_send(d, JC1_SUB_ENABLE_IMU, &on, 1); break;
-    case 3: jc1_send(d, JC1_SUB_VIBRATION, &on, 1); break;
-    case 4: jc1_send(d, JC1_SUB_SPI_READ, imu, sizeof imu); break;
-    case 5: jc1_send(d, JC1_SUB_SPI_READ, fac, sizeof fac); break;
-    case 6: jc1_send(d, JC1_SUB_SPI_READ, usr, sizeof usr); break;
-    default: d->lights = -1; jc1_lights(d); break;
-    }
+    uint8_t out[JC1_REPORT_LEN], sub = jc1_handshake_report(JC1_HANDSHAKE_STEPS - d->steps--, d->counter++, out);
+    if (sub) jc1_write(d, out, sizeof out, sub);
+    else { d->lights = -1; jc1_lights(d); }
     if (d->steps) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)JC1_STEP_NS), dispatch_get_main_queue(), ^{ jc1_step(id); });
 }
 static void jc1_handshake(jc1_dev *d) {
@@ -144,12 +134,12 @@ static void jc1_pad_ab(const jc1_pad *p, int *a, int *b) {   // A and B are on t
 static void jc1_joy_release(int pl, int side) { if (g_jc1_joy && pl >= 0) { dm_joy_set(pl, side, 0, 0, 0); dm_motion_clear_joy(pl, side); } }
 // The npad layer and the lights follow the pad's player and its Joy-Cons: after a join at a first press, a pair made or split, a Joy-Con come or gone
 static void jc1_pad_sync(jc1_pad *p) {
-    int pl = jc1pad_player(p); uint32_t sides = jc1_pad_sides(p);
-    if (pl != p->player || sides != p->told) {
+    int pl = jc1pad_player(p); uint32_t sides = jc1_pad_sides(p), flags = sides | (p->alone ? DM_JOY_ALONE : 0);
+    if (pl != p->player || flags != p->told) {
         if (g_jc1_joy && p->player >= 0 && p->player != pl) dm_joy_attach(p->player, 0);
-        if (g_jc1_joy && pl >= 0) dm_joy_attach(pl, sides);
+        if (g_jc1_joy && pl >= 0) dm_joy_attach(pl, flags);
         for (int k = 0; k < 2; k++) if (pl >= 0 && !(sides >> k & 1) && p->told >> k & 1) jc1_joy_release(pl, k);   // a Joy-Con that left: nothing of it stays pressed
-        p->player = pl; p->told = sides;
+        p->player = pl; p->told = flags;
     }
     for (int k = 0; k < 2; k++) if (p->side[k] && !p->side[k]->steps) jc1_lights(p->side[k]);
 }
@@ -179,6 +169,7 @@ static void jc1_gesture_check(jc1_dev *d, uint64_t now) {
     if (d->hold.kind == JC1_GESTURE_SPLIT) {
         d->hold.done = 1;
         int was = jc1pad_player(p); jc1_pad *n = jc1_pad_new(); if (!n) return;
+        p->alone = 1; n->alone = 1;
         jc1_leave(d); jc1_enter(d, n); jc1pad_attach(n); jc1_pad_sync(n);   // the held SL + SR are its first press: attach reads it at once
         LOG("[jc1] %s Joy-Con plays alone now (SL + SR held)%s; the other one stays player %d", jc1_name(d), jc1pad_player(n) < 0 ? ", once a button is pressed" : "", was + 1);
         return;
@@ -188,6 +179,7 @@ static void jc1_gesture_check(jc1_dev *d, uint64_t now) {
         d->hold.done = o->hold.done = 1;
         int pd = jc1pad_player(d->pad), po = jc1pad_player(o->pad);   // the one with the later player (or none) moves into the other's pad
         jc1_dev *mover = (pd < 0 ? DM_PLAYERS : pd) > (po < 0 ? DM_PLAYERS : po) ? d : o, *stay = mover == d ? o : d;
+        stay->pad->alone = 0;
         jc1_leave(mover); jc1_enter(mover, stay->pad); jc1_pad_sync(stay->pad); jc1pad_read(stay->pad);
         LOG("[jc1] left and right Joy-Con play as one pair now (L + R held): player %d", jc1pad_player(stay->pad) + 1);
         return;
@@ -200,20 +192,23 @@ static void dm_jc1_rumble(const dm_haptic_state *st) {
     if (!st || st->player < 0 || st->player >= DM_PLAYERS) return;
     os_unfair_lock_lock(&g_jc1_rv_lock); jc1_rumble_set(&g_jc1_rv[st->player], st->motor); os_unfair_lock_unlock(&g_jc1_rv_lock);
 }
+static void jc1_rumble_clear_all(void) {
+    os_unfair_lock_lock(&g_jc1_rv_lock); memset(g_jc1_rv, 0, sizeof g_jc1_rv); os_unfair_lock_unlock(&g_jc1_rv_lock);
+}
 // A buzz goes out every tick while it lasts (the console's stream of reports does the same), then three reports of silence, then nothing
 static void jc1_rumble_tick(void) {
     dm_vibration m[DM_PLAYERS][2]; uint32_t taken = 0;
     for (jc1_pad *p = g_jc1_pads; p; p = p->next) {
-        int pl = jc1pad_player(p); if (pl < 0 || pl >= DM_PLAYERS) continue;
-        if (!(taken >> pl & 1)) { taken |= 1u << pl; os_unfair_lock_lock(&g_jc1_rv_lock); jc1_rumble_take(&g_jc1_rv[pl], m[pl]); os_unfair_lock_unlock(&g_jc1_rv_lock); }
+        int pl = jc1pad_player(p), active = pl >= 0 && pl < DM_PLAYERS;
+        if (active && !(taken >> pl & 1)) { taken |= 1u << pl; os_unfair_lock_lock(&g_jc1_rv_lock); jc1_rumble_take(&g_jc1_rv[pl], m[pl]); os_unfair_lock_unlock(&g_jc1_rv_lock); }
         int paired = jc1_pad_sides(p) == 3;
         for (int k = 0; k < 2; k++) {
             jc1_dev *d = p->side[k]; if (!d || d->steps) continue;   // a handshake in progress: its subcommands first
-            dm_vibration v = jc1_rumble_pick(m[pl], k, paired);
+            dm_vibration v = active ? jc1_rumble_pick(m[pl], k, paired) : (dm_vibration){0};
             if (jc1_vibration_on(&v)) d->rumble_off = 3;
             else if (d->rumble_off > 0) d->rumble_off--;
             else continue;
-            uint8_t s[4], out[JC1_REPORT_LEN] = {0}; jc1_rumble_encode(&v, s); jc1_rumble_report(out, d->counter++, s);
+            uint8_t s[4], out[JC1_REPORT_LEN] = {0}; jc1_rumble_encode(&v, s); jc1_rumble_report(out, d->counter++, s, s);
             jc1_write(d, out, sizeof out, 0);   // padded to the output report's 49 bytes, as SDL sends it over Bluetooth
         }
     }
@@ -306,9 +301,9 @@ static void jc1_found(void *ctx, IOReturn result, void *sender, IOHIDDeviceRef h
         return;
     }
     d->next = g_jc1_devs; g_jc1_devs = d;
-    // Its pad: the other side alone, else one of its own
+    // Its pad: the other side alone (not split off by SL + SR), else one of its own
     uint32_t sides[64]; jc1_pad *pads[64]; int n = 0;
-    for (jc1_pad *p = g_jc1_pads; p && n < 64; p = p->next) { sides[n] = jc1_pad_sides(p); pads[n++] = p; }
+    for (jc1_pad *p = g_jc1_pads; p && n < 64; p = p->next) if (!p->alone) { sides[n] = jc1_pad_sides(p); pads[n++] = p; }
     int at = g_jc1_joy ? jc1_pair_pick(sides, n, d->right) : -1;
     jc1_pad *p = at >= 0 ? pads[at] : jc1_pad_new();
     if (!p) { LOG("[RED] Joy-Con: cannot allocate pad state"); g_jc1_devs = d->next; IOHIDDeviceRegisterInputReportCallback(hid, d->report, sizeof d->report, NULL, NULL); IOHIDDeviceClose(hid, kIOHIDOptionsTypeNone); CFRelease(d->hid); free(d); return; }
@@ -341,6 +336,7 @@ static void jc1_watchdog(void) {
     uint64_t now = now_ns();
     for (jc1_dev *d = g_jc1_devs; d; d = d->next) {
         if (d->steps) continue;
+        jc1_lights(d);   // follow game splits and SwapNpadAssignment (no-op unless the LED pattern changed)
         if (jc1_quiet(&d->unit.stream, d->asked, d->wait, now)) {
             if (!d->quiet_said || g_jc1_log) LOG("[jc1] %s Joy-Con: no sensor data for %.0f s: asking for the sensor again", jc1_name(d), (double)d->wait / 1e9);
             d->quiet_said = 1;
