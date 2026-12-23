@@ -4,6 +4,10 @@
 // paired with both 2D (normalized) and RECTANGLE (unnormalized) textures/views in the same pass across
 // SAMPT, SAMP, border twins, SAMPI, SAMPU (single & array), SAMPA, SAMPH (htab_gpu), and SAMPD,
 // real GPU readback under MTL_DEBUG_LAYER=1, and texture/sampler re-registration invalidation.
+// The checks here look at border twin samplers, which a profile with shader_border_emu 0 (Ocarina of Time) does not make: this test turns them on whatever GAME it is built for
+#include "game_profile.h"
+#undef DM_GAME_SHADER_BORDER_EMU
+#define DM_GAME_SHADER_BORDER_EMU 1
 #include "../nvn/nvn_mtl.m"
 #include <math.h>
 uint64_t g_t0_ns;
