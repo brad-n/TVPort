@@ -78,6 +78,8 @@ static int pending_cond_wait(pthread_cond_t *cv, pthread_mutex_t *mu) {
 @end
 
 @implementation GateDevice
+- (BOOL)supportsBCTextureCompression { return YES; }   // asked by tex_desc for a GPU without BC formats (no_bc)
+- (BOOL)supportsFamily:(MTLGPUFamily)family { (void)family; return NO; }   // asked by the fork's BC-to-ASTC eligibility (astc_block): no ASTC family here
 - (instancetype)initBlockingThrough:(int)call nilCall:(int)nilCall {
     if ((self = [super init])) {
         pthread_mutex_init(&_mu, NULL); pthread_cond_init(&_cv, NULL);
