@@ -10,11 +10,11 @@ What changes in this fork, release by release, in plain terms. The full descript
 
 ## Unreleased (on `switch2-experimental`)
 
-Nothing yet: everything that was here is in build 2013.
+Nothing yet: everything that was here is in build 4779.
 
-## On `tvport`, not released yet (2026-12-24)
+## 1.3.0 build 4779 (2026-12-24)
 
-On `tvport` since build 2013, built for the Apple TV but **not yet run on one**.
+**Upstream catch-up.** Built for the Apple TV but **not yet run on one**; build 2013 is the last release that was. On a Mac mini M2 Pro, Ocarina of Time was compared before and after each merge: the pictures match, and it runs faster than before the first one.
 
 - **Upstream nxnative is merged up to 5daf248f** (2,720 commits, in two merges).
 - **An Apple TV app carries at most 4,000 of a game's known pipelines**, plus everything your own Apple TV recorded. Upstream's lists now hold every player's pipelines (Ocarina of Time: 89,632, up from 3,179), too many to build for the TV. A pipeline that is left out is built when a scene first needs it. Ocarina of Time's app is 4.4 GB, against 7.0 GB with the whole list.
