@@ -502,6 +502,7 @@ def run_key(a, archs, text, osmin):
               'computes': None if a.no_compute else read_computes(a.shader_map, a.manifest),
               'manifest_computes': None if a.no_compute else sorted(read_manifest_computes(a.manifest)), 'depth': a.depth, 'archs': archs, 'platform': a.platform, 'os_min': osmin, 'toolchain': tv,
               'batch': a.batch_size, 'parts': [a.part_pipelines or PART_PIPELINES, PART_BYTES, PART_OBJECT_BYTES], 'code': [[os.path.relpath(f, here), hashlib.sha256(Path(f).read_bytes()).hexdigest()] for f in code]}
+    if gmem_learned_mode(): inputs['gmem'] = 'learned'   # other pipelines from the same library (host_constants dm_gmem_rlog)
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
@@ -1307,7 +1308,8 @@ def library_stamp(lib_dir):
 
 def prewarm_host_key(host, rows, tables, lib_dir, zero, os_build='', mwa=True, rop_f16=None):
     h = hashlib.sha256()
-    for part in (b'prewarm-export-1', Path(host).read_bytes(), rows.encode(), *(Path(t).read_bytes() for t in tables), library_stamp(lib_dir), b'zero' if zero else b'gl', os_build.encode(), b'mwa=1' if mwa else b'mwa=0', f'rop_f16={rop_f16}'.encode()):
+    for part in (b'prewarm-export-1', Path(host).read_bytes(), rows.encode(), *(Path(t).read_bytes() for t in tables), library_stamp(lib_dir), b'zero' if zero else b'gl', os_build.encode(), b'mwa=1' if mwa else b'mwa=0', f'rop_f16={rop_f16}'.encode(),
+                 *([b'gmem=learned'] if gmem_learned_mode() else [])):
         h.update(hashlib.sha256(part).digest())
     return h.hexdigest()
 

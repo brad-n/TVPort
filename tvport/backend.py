@@ -897,6 +897,17 @@ def profile_env(game: Game) -> dict:
     return env
 
 
+def pipeline_env(game: Game, args) -> dict:
+    """profile_env for the steps that make the pipeline archive and the first start's pipelines: with the player's DM_NVN_GMEM_MODE (Extra environment switches), which decides what the
+    pipelines hold (pso_offline.py gmem_learned_mode). Made without it, an app that runs in learned mode compiles every pipeline that reads raw memory on the TV, during play."""
+    env = profile_env(game)
+    env.pop('DM_NVN_GMEM_MODE', None)   # the app has only what env.txt says, not this Mac's environment
+    mode = dict(extra_env_pairs(getattr(args, 'extra_env', None) or [])).get('DM_NVN_GMEM_MODE')
+    if mode:
+        env['DM_NVN_GMEM_MODE'] = mode
+    return env
+
+
 def restore_tables(game: Game) -> None:
     """c1_full.tsv and cb_extent.tsv are outputs of the shader build, kept in the profile, and a new checkout has none: take them from the game's last project."""
     profile = game.profile_root / game.title_id
@@ -1056,7 +1067,7 @@ def generate_project(game: Game, args, team: str, bundle: str, python: str, romf
     pso_mtl4 = bool(getattr(args, 'pso_mtl4', False))
     gpus = pipeline_gpu(args)
     archive = gpus != 'none'   # the archive and the Metal 4 path that reads it, with the device's prebuild off (write_env); made by build_ipa.sh (DM_PSO_GPUS, DM_TVOS: --platform tvos)
-    env = profile_env(game)
+    env = pipeline_env(game, args)
     aoc = game.build / 'aoc'
     env.update(GAME=game.title_id, W=str(game.build), PATCHED=str(game.build / f'patched_{game.package}'), ROMFS=str(romfs or game.romfs), MSL_IOS=str(getattr(args, 'shader_trim_dir', None) or game.shaders), AOC=str(aoc) if aoc.is_dir() and game.prepared_content().get('dlc', True) else '',
                DM_TVOS='1', DM_COPY_ROMFS='NO', DM_SHOW_FPS='1' if args.fps else '0', DM_ENV_FILE=str(write_env(game, args.mode, args.texture_cap, args.players, args.render_scale, not args.no_thermal_cap, args.fps_target, args.swap_ab_xy, args.swap_ab, args.swap_xy, pso_mtl4, getattr(args, 'extra_env', None), getattr(args, 'guest_file', None), astc_block(args), astc_blocks(args)[1], getattr(args, 'upscaler', 'game'), getattr(args, 'res_scale', 1.0), getattr(args, 'aniso', 0), astc_format_blocks(args), archive)), DM_PSO_GPUS=gpus, DM_BUNDLE_ID=bundle, DM_TEAM_ID=team,
@@ -1097,7 +1108,7 @@ def prewarm_pipelines(game: Game, project: Path, args, python: str) -> None:
     stage('Building the pipelines for the Apple TV')
     gen = project / 'Gen/dm'
     stream([python, REPO / 'scripts/tv_prewarm.py', '--game', game.title_id, '--work', game.build, '--msl', getattr(args, 'shader_trim_dir', None) or game.shaders,
-            '--manifest', plain_manifest(gen), '--shader-map', gen / 'shader_map.tsv', '--bundle', bundle, '--gpu', gpus], env=profile_env(game), cwd=REPO)
+            '--manifest', plain_manifest(gen), '--shader-map', gen / 'shader_map.tsv', '--bundle', bundle, '--gpu', gpus], env=pipeline_env(game, args), cwd=REPO)
 
 
 def merged_rows(*texts: str) -> list:

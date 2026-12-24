@@ -29,7 +29,8 @@ def prewarm_key(arch, gpus, chain, zero, text, host, lib, osversion):
     """The tool's inputs, as mac_prebake keys them, and the TV's GPUs"""
     digest = hashlib.sha256()
     for part in ('tv', arch, ','.join(gpus), chain, 'zero' if zero else 'gl', text, Path(host).read_bytes() if Path(host).is_file() else str(host),
-                 (lib / 'inputs.tsv').read_text() if (lib / 'inputs.tsv').is_file() else '', osversion):
+                 (lib / 'inputs.tsv').read_text() if (lib / 'inputs.tsv').is_file() else '', osversion,
+                 *(['gmem=learned'] if os.environ.get('DM_NVN_GMEM_MODE') in ('learned', 'learned!') else [])):   # other pipelines from the same library (pso_offline.py gmem_learned_mode)
         digest.update(part if isinstance(part, bytes) else str(part).encode()); digest.update(b'\0')
     return digest.hexdigest()
 

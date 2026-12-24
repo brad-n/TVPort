@@ -3,6 +3,7 @@ as tvOS archives (other_gpu_prewarm's tvos form); only the TV's files and the st
 leaves the app without them"""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,6 +44,13 @@ class TvPrewarm(unittest.TestCase):
             if self.fail.get('metal_tt'): return 1
             Path(cmd[-1]).write_bytes(b'tv ' + cmd[5].encode()); return 0
         raise AssertionError(cmd)
+
+    def test_the_memory_mode_makes_them_again(self):   # DM_NVN_GMEM_MODE=learned compiles the raw read log in (pso_offline.py gmem_learned_mode)
+        clean = {k: v for k, v in os.environ.items() if k != 'DM_NVN_GMEM_MODE'}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            self.main(); self.main(); self.assertEqual(len(self.tools), 1)
+            with mock.patch.dict(os.environ, {'DM_NVN_GMEM_MODE': 'learned'}): self.main(); self.main()
+        self.assertEqual([env.get('DM_NVN_GMEM_MODE') for env in self.tools], [None, 'learned'])
 
     def main(self, gpu='g14p'):
         said, host = [], self.t / 'dmhost'

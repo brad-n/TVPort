@@ -1,5 +1,6 @@
 """Install retries and verification, and the per-game Advanced options reaching the build script, the app's env file and build_ipa.sh."""
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -748,6 +749,19 @@ class Advanced(unittest.TestCase):
                 text = Path(env['DM_ENV_FILE']).read_text()
                 self.assertEqual('DM_PSO_MTL4=1' in text, on)
                 self.assertIn('DM_X=1', text)
+
+    def test_the_pipelines_are_made_for_the_players_memory_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            game = self.make_game(folder)
+            for extra, mode in (([], None), (['DM_X=1'], None), (['DM_X=1\nDM_NVN_GMEM_MODE=learned'], 'learned')):
+                args = SimpleNamespace(fps=False, mode='handheld', texture_cap=512, players='', render_scale=1, no_thermal_cap=False, fps_target=0, swap_ab_xy=False, swap_ab=None, swap_xy=None,
+                                       art=None, art_scale=0, art_x=0, art_y=0, shelf_art=None, shelf_scale=0, shelf_x=0, shelf_y=0, pso_mtl4=False, extra_env=extra, gpu='g14p')
+                # the shell's own value never decides: the app does not get it
+                with patch.dict(os.environ, {'DM_NVN_GMEM_MODE': 'other'}), patch.object(backend, 'restore_tables'), patch.object(backend, 'without_archive'), \
+                        patch.object(backend, 'pipeline_archive', return_value=Path(folder)), patch.object(backend, 'plain_manifest', return_value='rows'), patch.object(backend, 'stream') as stream:
+                    project = backend.generate_project(game, args, 'TEAM', 'test.game', sys.executable)
+                    backend.prewarm_pipelines(game, project, args, sys.executable)
+                self.assertEqual([call.kwargs['env'].get('DM_NVN_GMEM_MODE') for call in stream.call_args_list], [mode, mode])
 
     def test_the_project_gets_the_archive_and_falls_back_without_one(self):
         with tempfile.TemporaryDirectory() as folder:

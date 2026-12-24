@@ -651,6 +651,8 @@ class Build(BuildCase):
         self.assertTrue(self.reads()); self.assertFalse(self.reads())
         self.compiler = 'AIR-TT 2.0'   # the compiler
         self.assertTrue(self.reads()); self.assertFalse(self.reads())
+        with mock.patch.dict(os.environ, {'DM_NVN_GMEM_MODE': 'learned'}): self.assertTrue(self.reads()); self.assertFalse(self.reads())   # the raw read log compiled in
+        self.assertTrue(self.reads()); self.assertFalse(self.reads())
         self.assertTrue(self.reads('--gpu', 'g18p,g17p')); self.assertFalse(self.reads('--gpu', 'g18p,g17p')); self.assertTrue(self.reads())   # the architectures
         made = len(self.calls)
         for name, change in (('applegpu_g18p.mtl4a', Path.unlink), ('prebuilt.tsv', lambda f: f.write_text('chain\tother\n')), ('archive.tsv', Path.unlink)):   # an output not as the run left it
@@ -1840,6 +1842,8 @@ class Prewarm(BuildCase):
         self.assertEqual((po.rop_f16_for('ios'), po.rop_f16_for('macos')), ('1', None))
         args = (self.host, 'R\tr1\n', [self.prof / 'shader_map.tsv'], self.lib, False, 'OS', False)
         self.assertNotEqual(po.prewarm_host_key(*args, rop_f16='1'), po.prewarm_host_key(*args, rop_f16=None))
+        off = po.prewarm_host_key(*args)
+        with mock.patch.dict(os.environ, {'DM_NVN_GMEM_MODE': 'learned'}): self.assertNotEqual(po.prewarm_host_key(*args), off)   # the raw read log is compiled in
 
     def test_relative_host_and_child_paths(self):
         with contextlib.chdir(self.t):
