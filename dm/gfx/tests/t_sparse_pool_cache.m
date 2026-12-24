@@ -348,6 +348,8 @@ int main(void) { @autoreleasepool {
         os_unfair_lock_lock(&g_res_mu); int old_res = b_old && [g_res_objects containsObject:b_old]; os_unfair_lock_unlock(&g_res_mu);
         CHECK(old_res, "old run buffer is resident");
         // Verify DM_RES_CHECK=1 visits bindless registered views and their backing buffers.
+        // Stamp both views current, as a bind would: the generation may have moved on since the pool walk made them (the next bind re-checks them)
+        os_unfair_lock_lock(&g_rmu); g_treg[6].view_ser = g_treg[7].view_ser = treg_ep(); os_unfair_lock_unlock(&g_rmu);
         g_res_check_on = 1;
         treg_res_check();
         os_unfair_lock_lock(&g_res_mu);

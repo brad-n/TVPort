@@ -85,9 +85,9 @@ int main(void) { @autoreleasepool {
     tU1 = nil; t[1] = nil; unsigned w0 = waiting();
     for (int i = 0; i <= ALIAS_SWEEP_EVERY && !g_alias_swept; i++) subs(1);   // up to the submission whose start sweeps
     CHECK(g_alias_swept == 1, "one texture is swept");
-    CHECK(wU1 && waiting() == w0, "the swept texture stays alive (and its heap with it) until the submissions up to the sweep complete");
-    pthread_mutex_lock(&g_deferred_mu); int queued = 0; for (NvDeferredRelease *d in g_deferred) queued |= d->object == wU1 && d->fence == atomic_load(&g_fence) + 1; pthread_mutex_unlock(&g_deferred_mu);
-    CHECK(queued, "its release waits for the submission the sweep began");
+    // The sweep runs at a submission's start, before it is open: the texture was last used by submissions already made, so its release waits for those at most (nvn_mtl.m defer_fence_now)
+    pthread_mutex_lock(&g_deferred_mu); int later = 0; for (NvDeferredRelease *d in g_deferred) later |= wU1 && d->object == wU1 && d->fence > atomic_load(&g_fence); pthread_mutex_unlock(&g_deferred_mu);
+    CHECK(!later, "its release waits for no submission after the sweep");
     CHECK(!shared(wU1) && shared(tU2) && shared(tU3), "the longest unused goes first, the rest stay under the cap");
     CHECK(g_ser_gen > gen0, "the sweep sends every texture ID's cached view to be checked again");
     CHECK(shared(tL) && shared(tG) && shared(tP) && shared(tV), "a live, ghost-held, pinned texture and a live view's base stay");

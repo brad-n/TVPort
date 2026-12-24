@@ -509,10 +509,12 @@ static void retire_after_completion(void) {
     fence();
     os_unfair_lock_lock(&g_smu); uint32_t w1 = own_stats_locked().retire_wait; os_unfair_lock_unlock(&g_smu);
     CHECK(resident(x) && w1 == w0 + 1, "retire: its fence passed, an entry still holds it: it stays resident and waits in the owner");
+    atomic_store(&g_sub_open, g_fence + 1);   // a submission is open (outside one, a hand-back on the submit thread waits only for what was submitted: defer_fence_now)
     serial_del(k);   // the last entry goes: handed back behind the submission in flight
     os_unfair_lock_lock(&g_smu); uint32_t w2 = own_stats_locked().retire_wait; os_unfair_lock_unlock(&g_smu);
     defer_drain();
     CHECK(resident(x) && w2 == w0, "retire: handed back, it stays resident until the submission in flight when its last entry went completes");
+    atomic_store(&g_sub_open, 0);
     fence(); res_commit();
     CHECK(!resident(x), "retire: then it leaves the residency set");
 }
