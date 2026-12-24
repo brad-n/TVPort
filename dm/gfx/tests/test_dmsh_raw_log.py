@@ -40,6 +40,7 @@ int main(int ac, char **av) { @autoreleasepool {
         pool[p] = [d newBufferWithLength:WORDS * 4 options:MTLResourceStorageModeShared]; uint32_t *w = pool[p].contents; for (int i = 0; i < WORDS; i++) w[i] = p == 1 ? 0 : value(p, i * 4);   // B is the stub: a page of zeros behind its entry
     }
     id<MTLBuffer> map = build_gmem_map(d, pool, GUEST, POOLS, WORDS * 4, &zb);
+    ((uint32_t *)((uint8_t *)map.contents + (size_t)MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY))[DMSH_GMEM_HDR_RLOG] = ac > 2 ? 0 : 1;   // as the host in learned mode; any second argument: not asked
 '''
 RUNNER = SETUP + '''    // each lane: A, A again (the same entry), B, C, B again, A, C, an address in no pool
     static const int64_t SEQ[STEPS][2] = {{0, 0}, {0, 4}, {1, 8}, {2, 16}, {1, 12}, {0, 20}, {2, 24}, {-1, 0x20000000}};
@@ -105,7 +106,7 @@ class RawLog(Translated):
         body = msl[m.end():msl.index('\n}\n', m.end())]
         self.assertEqual(len(re.findall(r'atomic_fetch_or_explicit', body)), 2)
 
-    def run_gpu(self, kernel, runner):
+    def run_gpu(self, kernel, runner, *extra):
         with tempfile.TemporaryDirectory() as w:
             w = Path(w)
             (w / 'k.metal').write_text(kernel)
@@ -114,7 +115,7 @@ class RawLog(Translated):
             subprocess.run(['xcrun', '-sdk', 'macosx', 'metallib', str(w / 'k.air'), '-o', str(w / 'k.metallib')], check=True)
             (w / 'r.m').write_text(runner)
             subprocess.run(['clang', '-fobjc-arc', '-framework', 'Metal', '-framework', 'Foundation', '-I', str(Path(__file__).resolve().parents[1] / 'nvn'), str(w / 'r.m'), '-o', str(w / 'r')], check=True, capture_output=True)
-            out = subprocess.run([str(w / 'r'), str(w / 'k.metallib')], capture_output=True, text=True)
+            out = subprocess.run([str(w / 'r'), str(w / 'k.metallib'), *extra], capture_output=True, text=True)
             return out.stdout + out.stderr
 
     @unittest.skipUnless(shutil.which('xcrun') and sys.platform == 'darwin', 'needs Metal')
@@ -127,6 +128,7 @@ class RawLog(Translated):
                   f'        out[id * 8 + s] = uint({m.group(1)}(lo, hi, {HDR_ARGS_MSL}, map, log));\n    }}\n}}\n')
         out = self.run_gpu(kernel, RUNNER)
         self.assertIn('bad 0 of 512, write bits 0, read bits 3 (word 0: 0xe)', out)   # entries 1, 2 and 3: 0b1110; entry 4 (D) unread
+        self.assertIn('bad 0 of 512, write bits 0, read bits 0', self.run_gpu(kernel, RUNNER, 'off'))   # the header does not ask: the same reads, nothing logged
 
     @unittest.skipUnless(shutil.which('xcrun') and sys.platform == 'darwin', 'needs Metal')
     def test_coalesced_lookup_logs_on_gpu(self):

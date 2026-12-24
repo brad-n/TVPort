@@ -29837,6 +29837,7 @@ static id<MTLBuffer> gmem_map_ex(int commit_res) {
     nvn_gmem_fill(&plan, rng, nr, g_gmem_zero_buf.gpuAddress,
                   b.gpuAddress + (uint64_t)plan.l2_word_off * sizeof(uint32_t),
                   radix_word_off, b_hdr, b_tail);
+    b_hdr[DMSH_GMEM_HDR_RLOG] = (uint32_t)learned;   // the shaders log what they read only when this mode reads the log
     if (rad && rad_bytes) memcpy(b_tail + plan.total_words, rad, rad_bytes);
     free(raw_rng); free(rng); free(t); free(rad);
     if (over) RED_ONCE(140, "raw global memory: %d more memory pools than the %d entries of the pool table; addresses in them are not reached", over, DMSH_GMEM_MAP_ENTRIES - 1);

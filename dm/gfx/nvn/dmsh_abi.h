@@ -176,6 +176,7 @@
 // [6]=l1_word_off, [7..8]=l2_gpu_addr (16 B-aligned), [9]=radix_word_off (0 on normal <=1 TiB L1/L2 path, else L0 root word offset of the 4-level 512-way radix fallback covering 0..256 TiB), [10..11]=reserved
 #define DMSH_GMEM_HDR_WORD 131072
 #define DMSH_GMEM_HDR_WORDS 12
+#define DMSH_GMEM_HDR_RLOG 10     // header word: not 0 = raw lookups set their entry's read log bit (nvn_mtl.m: DM_NVN_GMEM_MODE=learned)
 // Where such a store or atomic lands is known only when the GPU runs it, so each one also sets the bit of its table entry in a write log, reserved under the same slot at offset 1
 // (Ryujinx GlobalToStorage.GmemLogCbOffset): a bitmap of the entries of the table bound beside it, bit i in 32-bit word i / 32. The host learns the pools from it
 #define DMSH_KIND_GMEM_LOG "gmem_log"    // that write log: the host gives each draw or dispatch its own, cleared (nvn_mtl.m gml_take)

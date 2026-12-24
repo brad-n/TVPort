@@ -313,8 +313,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             if (readLog >= 0)
             {
+                // Only when the host asks (the header's word 10, DMSH_GMEM_HDR_RLOG: DM_NVN_GMEM_MODE=learned): the log's word read at every lookup cost Ocarina of Time's GPU 1.4 to
+                // 1.9 ms a frame (M2 Pro), and only that mode reads the log
+                Operand asked = context.ICompareNotEqual(LoadMapWord(context, mapBinding, Const(GmemHdrWord + 10)), Const(0));
                 Operand lblNoLog = Label();
-                context.BranchIfFalse(lblNoLog, ok);
+                context.BranchIfFalse(lblNoLog, context.BitwiseAnd(ok, asked));
                 EmitRawReadLog(context, readLog, mapIdx);
                 context.MarkLabel(lblNoLog);
             }
