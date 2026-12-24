@@ -77,6 +77,14 @@ class Run(unittest.TestCase):
         self.assertEqual(used, [str(self.build / backend.SHADER_LIST), str(self.build / f'profile/{TITLE}/pso_manifest.tsv'), str(self.build / f'profile/{TITLE}/shader_seen.tsv')])
         self.assertIn('3 of 5 shaders packed', text)
 
+    def test_a_long_profile_list_is_cut_as_the_apps_is(self):
+        profile = self.build / f'profile/{TITLE}/pso_manifest.tsv'
+        profile.write_text(''.join(f'R\t{i}\n' for i in range(backend.TV_PREWARM_ROWS + 5)))
+        self.run_trim()
+        split = self.calls[0]; used = [split[i + 1] for i, a in enumerate(split) if a == '--used']
+        self.assertEqual(used, [str(self.build / backend.SHADER_LIST), str(self.build / backend.TV_PREWARM_LIST), str(self.build / f'profile/{TITLE}/shader_seen.tsv')])
+        self.assertEqual(len((self.build / backend.TV_PREWARM_LIST).read_text().splitlines()), backend.TV_PREWARM_ROWS)
+
     def test_off_and_no_choice_do_nothing(self):
         for choice in ('off', None):
             result, _ = self.run_trim(choice=choice)

@@ -1072,6 +1072,7 @@ def generate_project(game: Game, args, team: str, bundle: str, python: str, romf
     env.update(GAME=game.title_id, W=str(game.build), PATCHED=str(game.build / f'patched_{game.package}'), ROMFS=str(romfs or game.romfs), MSL_IOS=str(getattr(args, 'shader_trim_dir', None) or game.shaders), AOC=str(aoc) if aoc.is_dir() and game.prepared_content().get('dlc', True) else '',
                DM_TVOS='1', DM_COPY_ROMFS='NO', DM_SHOW_FPS='1' if args.fps else '0', DM_ENV_FILE=str(write_env(game, args.mode, args.texture_cap, args.players, args.render_scale, not args.no_thermal_cap, args.fps_target, args.swap_ab_xy, args.swap_ab, args.swap_xy, pso_mtl4, getattr(args, 'extra_env', None), getattr(args, 'guest_file', None), astc_block(args), astc_blocks(args)[1], getattr(args, 'upscaler', 'game'), getattr(args, 'res_scale', 1.0), getattr(args, 'aniso', 0), astc_format_blocks(args), archive)), DM_PSO_GPUS=gpus, DM_BUNDLE_ID=bundle, DM_TEAM_ID=team,
                DM_XCODE_PROJECT_DIR=str(game.build / 'tvport-xcode'), DM_XCODE_DERIVED_DATA=str(game.build / 'tvport-derived'), FONT_PY=python)
+    env.setdefault('DM_PREWARM_UPLOAD_URL', '')   # no address in the app: upstream's sends what the game drew here to its maintainers' inbox unless a menu the Apple TV lacks turns it off
     env.update(artwork_env(args))
     control = game.extract / 'control.nacp' if game.extract else None
     if not (control and control.is_file() and nacp_text(control)):
@@ -1139,13 +1140,51 @@ def plain_manifest(folder: Path) -> Path:
     return plain
 
 
+TV_PREWARM_ROWS = 4000   # pipelines from the profile's lists in an Apple TV app: Ocarina of Time's 3,179 ran on the A15 (358 MB of them, prepared in 6 s)
+TV_PREWARM_LIST = 'tvport-prewarm.tsv'
+
+
+def tv_prewarm_text(text: str, first: str = '', limit: int = TV_PREWARM_ROWS) -> str:
+    """The prewarm list cut to its first `limit` pipelines (R, M and C rows), the rows of `first` before the others; S rows, which are shaders, and comments stay. Upstream adds every player's
+    recorded pipelines to the profiles' lists (Ocarina of Time: 3,179 rows in 2026-11, 89,632 in 2026-12): made for the TV they would be several GB, Metal crashes on this Mac before the last
+    of them, and Trim shaders finds almost nothing left to pack. A pipeline that is not listed is built at its first draw, with the archive's pulling pipeline drawing meanwhile."""
+    pipelines = [row for row in merged_rows(text) if row.startswith(('R\t', 'M\t', 'C\t'))]
+    if len(pipelines) <= limit:
+        return text
+    known = set(pipelines)
+    keep = set(list(dict.fromkeys([row for row in merged_rows(first) if row in known] + pipelines))[:limit])
+    lines = [line for line in text.splitlines() if line in keep or not line.startswith(('R\t', 'M\t', 'C\t'))]
+    return '\n'.join(lines) + '\n'
+
+
+def list_text(folder: Path, name: str) -> str:
+    """A profile's list by its plain name: the compressed one when it is there, as the engine reads them"""
+    plain, packed = folder / name, folder / f'{name}.gz'
+    if packed.is_file():
+        return gzip.decompress(packed.read_bytes()).decode()
+    return plain.read_text() if plain.is_file() else ''
+
+
+def first_rows(game) -> str:
+    """The pipelines a profile names for the Apple TV (dm/games/<title id>/tv_manifest.tsv.gz)"""
+    title = getattr(game, 'title_id', None)
+    return list_text(REPO / 'dm/games' / title, 'tv_manifest.tsv') if title else ''
+
+
 def bundle_shaders(game: Game, project: Path) -> None:
-    """Puts the saved list into the app's own prewarm list, which the app reads next to the one on the TV."""
+    """Puts the saved list into the app's own prewarm list, which the app reads next to the one on the TV. The profile's part is cut to what an Apple TV can use (tv_prewarm_text); the saved
+    list, what this Apple TV drew, goes in whole."""
     saved, manifest = game.build / SHADER_LIST, plain_manifest(project / 'Gen/dm')
+    if manifest.is_file():
+        whole = manifest.read_text()
+        cut = tv_prewarm_text(whole, first_rows(game))
+        if cut != whole:
+            manifest.write_text(cut)
+            emit('log', line=f'The app carries {TV_PREWARM_ROWS:,} of the {sum(row.startswith(("R", "M", "C")) for row in merged_rows(whole)):,} pipelines known for this game; the others are built when a scene first needs them.')
     if saved.is_file() and manifest.is_file():
         known = manifest.read_text()
-        rows = merged_rows(saved.read_text())
-        manifest.write_text(known.rstrip('\n') + '\n' + '\n'.join(row for row in rows if row not in set(merged_rows(known))) + '\n')
+        rows, listed = merged_rows(saved.read_text()), set(merged_rows(known))
+        manifest.write_text(known.rstrip('\n') + '\n' + '\n'.join(row for row in rows if row not in listed) + '\n')
         emit('log', line=f'{len(rows)} known shaders and pipelines go into the app.')
 
 
@@ -1293,7 +1332,8 @@ TRIM_DIR = 'tvport-shadertrim'
 
 def trim_inputs(game: Game) -> Optional[dict]:
     """What dm/gfx/tools/shader_trim.py packs: the app's shader library (shader/ios/b-<chain>, an image or a folder), the shader map, and the lists of the shaders the game has used: the Apple
-    TV's (tvport-shaders.tsv, kept by remember_shaders), the profile's prewarm list (pso_manifest.tsv) and its playtests' list (shader_seen.tsv). None without a library or a map"""
+    TV's (tvport-shaders.tsv, kept by remember_shaders), the profile's prewarm list (pso_manifest.tsv, cut as the app's is: bundle_shaders) and its playtests' list (shader_seen.tsv). None
+    without a library or a map"""
     if not (game.build and game.title_id and game.shaders):
         return None
     lib = game.shaders / f'b-{chain()}'
@@ -1303,6 +1343,13 @@ def trim_inputs(game: Game) -> Optional[dict]:
     if not (profile / 'shader_map.tsv').is_file():
         return None
     lists = [path for path in (game.build / SHADER_LIST, profile / 'pso_manifest.tsv.gz', profile / 'pso_manifest.tsv', profile / 'shader_seen.tsv') if path.is_file()]
+    whole = list_text(profile, 'pso_manifest.tsv')
+    cut = tv_prewarm_text(whole, first_rows(game))
+    if cut != whole:
+        short = game.build / TV_PREWARM_LIST
+        short.write_text(cut)
+        lists = [game.build / SHADER_LIST, short, profile / 'shader_seen.tsv']
+        lists = [path for path in lists if path.is_file()]
     return {'lib': lib, 'map': profile / 'shader_map.tsv', 'lists': lists}
 
 

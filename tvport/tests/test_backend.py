@@ -202,6 +202,33 @@ class ShaderList(unittest.TestCase):
             self.assertFalse((gen / 'pso_manifest.tsv.gz').exists())   # the app reads the compressed list first: a stale one would hide the saved shaders
             self.assertEqual(backend.plain_manifest(gen), gen / 'pso_manifest.tsv')
 
+    def test_a_long_list_is_cut_to_the_apple_tvs_rows_first_then_the_files(self):
+        text = '# header\nS\ta\t0\nR\t1\nR\t2\n# more\nM\t-\t3\nC\t4\nR\t5\n'
+        self.assertEqual(backend.tv_prewarm_text(text, limit=5), text)   # it fits: untouched
+        self.assertEqual(backend.tv_prewarm_text(text, limit=2), '# header\nS\ta\t0\nR\t1\nR\t2\n# more\n')
+        self.assertEqual(backend.tv_prewarm_text(text, '# tv\nR\t5\nR\tgone\n', limit=2), '# header\nS\ta\t0\nR\t1\n# more\nR\t5\n')   # a row the profile dropped is not brought back
+
+    def test_the_saved_rows_join_a_cut_list_whole(self):
+        with tempfile.TemporaryDirectory() as folder:
+            build, gen = Path(folder), Path(folder) / 'project/Gen/dm'
+            gen.mkdir(parents=True)
+            count = backend.TV_PREWARM_ROWS + 10
+            (gen / 'pso_manifest.tsv').write_text(''.join(f'R\t{i}\n' for i in range(count)))
+            (build / backend.SHADER_LIST).write_text(f'R\t{count - 1}\nR\tmine\n')   # one the cut dropped and one of this Apple TV's own
+            backend.bundle_shaders(type('G', (), {'build': build})(), Path(folder) / 'project')
+            rows = (gen / 'pso_manifest.tsv').read_text().splitlines()
+            self.assertEqual(len(rows), backend.TV_PREWARM_ROWS + 2)
+            self.assertEqual(rows[-2:], [f'R\t{count - 1}', 'R\tmine'])
+
+    def test_every_apple_tv_list_of_a_profile_is_in_its_whole_list_and_fits(self):
+        lists = sorted((backend.REPO / 'dm/games').glob('*/tv_manifest.tsv.gz'))
+        self.assertTrue(lists)
+        for path in lists:
+            rows = backend.merged_rows(backend.list_text(path.parent, 'tv_manifest.tsv'))
+            whole = set(backend.merged_rows(backend.list_text(path.parent, 'pso_manifest.tsv')))
+            self.assertLessEqual(len(rows), backend.TV_PREWARM_ROWS)
+            self.assertGreater(sum(row in whole for row in rows), 0.9 * len(rows), path)   # the row format changed: record the list again
+
     def test_no_saved_list_leaves_the_manifest_alone(self):
         with tempfile.TemporaryDirectory() as folder:
             build, project = Path(folder), Path(folder) / 'project'

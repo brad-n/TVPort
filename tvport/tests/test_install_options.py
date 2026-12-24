@@ -777,6 +777,7 @@ class Advanced(unittest.TestCase):
                     backend.generate_project(game, args, 'TEAM', 'test.game', sys.executable)
                 env = stream.call_args.kwargs['env']
                 self.assertEqual((env['DM_PSO_GPUS'], env.get('IOS_PULL')), ('g14p', '1'))   # build_ipa.sh makes it (--platform tvos with DM_TVOS) with the pulling libraries
+                self.assertEqual(env['DM_PREWARM_UPLOAD_URL'], '')   # nothing the Apple TV recorded is sent to upstream's inbox
                 self.assertIn('DM_PSO_MTL4=1\nDM_PSO_PREBUILD=0\n', Path(env['DM_ENV_FILE']).read_text())
                 # pso_offline.py failed: the app goes back to the MTLDevice path, as without an archive
                 self.assertEqual((gen / 'env.txt').read_text(), 'DM_OPMODE=0\nDM_PSO_MTL4=1\nDM_PSO_PREBUILD=0\n' if made else 'DM_OPMODE=0\n')
