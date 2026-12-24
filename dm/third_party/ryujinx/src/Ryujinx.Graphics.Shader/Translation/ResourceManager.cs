@@ -228,6 +228,12 @@ namespace Ryujinx.Graphics.Shader.Translation
             return _rawCacheMemory2Ids;
         }
 
+        // nxnative: the pool table entry whose read log bit the invocation set last (GlobalToStorage.EmitUnifiedLookup, shader_raw_read_log), zero at the start
+        public int AddRawReadLogLastMemory()
+        {
+            return Properties.AddLocalMemory(new MemoryDefinition("gmem_rlog_last", AggregateType.Array | AggregateType.U32, 1, zeroInit: true));
+        }
+
         // nxnative: words 1 to 3 of a raw vector load (GlobalToStorage.TryGenerateRawStorageOp), one for the shader: the helper writes them and the loads of those words read them
         // right after its call, before any other access
         private int _rawVectorMemoryId = -1;

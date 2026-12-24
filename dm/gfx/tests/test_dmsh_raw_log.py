@@ -19,8 +19,9 @@ import dmsh_abi   # noqa: E402
 
 LOG_WORD = dmsh_abi.GMEM_MAP_ENTRIES // 32   # the read log's first word, past the write bitmap
 INT = r'thread const int& _\d+, '
-LOG_HELPER = re.compile(r'(?m)^int (_\d+)\((?:' + INT + r'){12}(?:const )?device (_\d+)& \w+, device (_\d+)& \w+\)\n\{\n')   # address, the 10 words of the table's header
-RAW_BASE = re.compile(r'(?m)^int dmsh_raw_base\((?:' + INT + r'){13}(?:const )?device (_\d+)& \w+, device (_\d+)& \w+((?:, thread uint& _\d+)+)\)\n\{\n')
+LAST = r', thread spvUnsafeArray<uint, 1>& _\d+'   # the entry logged last, in a private word
+LOG_HELPER = re.compile(r'(?m)^int (_\d+)\((?:' + INT + r'){12}(?:const )?device (_\d+)& \w+, device (_\d+)& \w+' + LAST + r'\)\n\{\n')   # address, the 10 words of the table's header
+RAW_BASE = re.compile(r'(?m)^int dmsh_raw_base\((?:' + INT + r'){13}(?:const )?device (_\d+)& \w+, device (_\d+)& \w+((?:, thread uint& _\d+)+)' + LAST + r'\)\n\{\n')
 
 # Pools A (entry 1), B (entry 2, a stub), C (entry 3) and D (entry 4, never read), disjoint 4 KiB ranges. A, C and D are real buffers; B's delta points into the zero page, whose bytes are 0
 SETUP = MAP_DEFINES + '''#import <Metal/Metal.h>
@@ -74,6 +75,9 @@ BASE_RUNNER = SETUP + '''    // a window inside C, and one that starts 8 bytes b
 '''
 
 
+LAST_DECL = '    spvUnsafeArray<uint, 1> rlast = spvUnsafeArray<uint, 1>({ 0u });\n'
+
+
 @unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
 class RawLog(Translated):
     def msl(self, **opt):
@@ -123,8 +127,8 @@ class RawLog(Translated):
         m = LOG_HELPER.search(msl)
         kernel = (msl[:msl.index('kernel void main0')] +
                   f'kernel void k(device {m.group(2)}& map [[buffer(0)]], device {m.group(3)}& log [[buffer(1)]], const device uint2* addr [[buffer(2)]], device uint* out [[buffer(3)]], uint id [[thread_position_in_grid]])\n'
-                  '{\n' + HDR_LOAD_MSL + '    for (int s = 0; s < 8; s++)\n    {\n        int lo = int(addr[id * 8 + s].x), hi = int(addr[id * 8 + s].y);\n'
-                  f'        out[id * 8 + s] = uint({m.group(1)}(lo, hi, {HDR_ARGS_MSL}, map, log));\n    }}\n}}\n')
+                  '{\n' + HDR_LOAD_MSL + LAST_DECL + '    for (int s = 0; s < 8; s++)\n    {\n        int lo = int(addr[id * 8 + s].x), hi = int(addr[id * 8 + s].y);\n'
+                  f'        out[id * 8 + s] = uint({m.group(1)}(lo, hi, {HDR_ARGS_MSL}, map, log, rlast));\n    }}\n}}\n')
         out = self.run_gpu(kernel, RUNNER)
         self.assertIn('bad 0 of 512, write bits 0, read bits 3 (word 0: 0xe)', out)   # entries 1, 2 and 3: 0b1110; entry 4 (D) unread
 
@@ -135,8 +139,8 @@ class RawLog(Translated):
         words = m.group(3).count('thread uint&')
         kernel = (msl[:msl.index('kernel void main0')] +
                   f'kernel void k(device {m.group(1)}& map [[buffer(0)]], device {m.group(2)}& log [[buffer(1)]], const device uint2* bases [[buffer(2)]])\n'
-                  '{\n' + HDR_LOAD_MSL + '    ' + ' '.join(f'uint w{n} = 0u;' for n in range(words)) + '\n    for (int i = 0; i < 2; i++)\n    {\n        int lo = int(bases[i].x), hi = int(bases[i].y);\n'
-                  '        dmsh_raw_base(lo, hi, 36, ' + HDR_ARGS_MSL + ', map, log, ' + ', '.join(f'w{n}' for n in range(words)) + ');\n    }\n}\n')
+                  '{\n' + HDR_LOAD_MSL + LAST_DECL + '    ' + ' '.join(f'uint w{n} = 0u;' for n in range(words)) + '\n    for (int i = 0; i < 2; i++)\n    {\n        int lo = int(bases[i].x), hi = int(bases[i].y);\n'
+                  '        dmsh_raw_base(lo, hi, 36, ' + HDR_ARGS_MSL + ', map, log, ' + ', '.join(f'w{n}' for n in range(words)) + ', rlast);\n    }\n}\n')
         out = self.run_gpu(kernel, BASE_RUNNER)
         self.assertIn('write bits 0, read bits 3 (word 0: 0xe)', out)   # C by its own window; A and the stub B by the straddling one
 
