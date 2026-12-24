@@ -13,7 +13,10 @@ Every shader is written at MSL 3.2 (dmsh_chain.CROSS_MSL), so SPIRV-Cross always
 takes the native form. The emulation must never come back silently: check_msl
 fails the shader when SPIRV-Cross writes the pointer form anyway.
 """
+import os
 import re
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # loaded by its path too (test_image_atomic_bounds)
 import dmsh_rewrite
 
 _EMULATED = re.compile(r'\bspvImage2DAtomicCoord\b|device\s+atomic_u?int\s*\*\s*\w+_atomic\b')

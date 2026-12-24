@@ -285,7 +285,7 @@ kernel void main0(device uint* o [[buffer(0)]])
         for fn_head in ('static MTLFunctionConstantValues *fn_default_cv(', 'static FnOff *fn_off(', 'static id<MTLFunction> side_spec(', 'static MTL4FunctionDescriptor *pre_fn(', 'static id<MTLFunction> bf_fn(NvShader *fs, const int *fx, uint8_t fbmask, const uint8_t *lmap) {'):
             sec = m[m.index(fn_head):]
             sec = sec[:sec.index('\n}\n')]
-            self.assertIn('fc_set_mwa(', sec, fn_head)
+            self.assertIn('fc_set_process(', sec, fn_head)
         fd_sec = m[m.index('static int fd_host_fc('):]
         fd_sec = fd_sec[:fd_sec.index('\n}\n')]
         self.assertIn('@"dm_mwa3_fc"', fd_sec)
