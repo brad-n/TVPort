@@ -1285,7 +1285,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
 
             UnifiedHdr hdr = hoistedHdr ? UnifiedHdrFromArgs(baseArgs) : LoadUnifiedHdr(context, mapBinding);
-            var r = EmitUnifiedLookup(gtsContext, context, mapBinding, hdr, wordLow, addrHigh, accessBytes);
+            var r = EmitUnifiedLookup(gtsContext, resourceManager, context, mapBinding, hdr, wordLow, addrHigh, accessBytes);
             if (writes)
             {
                 context.BranchIfFalse(lblSkip, r.Ok);
@@ -2545,7 +2545,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 context.MarkLabel(lblFastMiss);
             }
 
-            var r0 = EmitUnifiedLookup(gtsContext, context, mapBinding, hdr, startLo, startHi, 1);
+            var r0 = EmitUnifiedLookup(gtsContext, resourceManager, context, mapBinding, hdr, startLo, startHi, 1);
             Operand hasNeed = context.ICompareNotEqual(maxNeed, Const(0));
             Operand ok0 = context.BitwiseAnd(r0.Ok, hasNeed);
             Operand b0Lo = context.ConditionalSelect(ok0, r0.HostLo, r0.ZbLo);
@@ -2563,7 +2563,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             context.MarkLabel(lblStraddle);
             var (p1Lo, p1Hi) = EmitAdd64(context, startLo, startHi, sp);
-            var r1 = EmitUnifiedLookup(gtsContext, context, mapBinding, hdr, p1Lo, p1Hi, 1);
+            var r1 = EmitUnifiedLookup(gtsContext, resourceManager, context, mapBinding, hdr, p1Lo, p1Hi, 1);
             // r1.Host = p1 + delta1 = start + sp + delta1 -> base1 = r1.Host - sp = start + delta1
             var (h1Lo, h1Hi) = EmitSub64(context, r1.HostLo, r1.HostHi, sp, null, out _);
             Operand b1Lo = context.ConditionalSelect(r1.Ok, h1Lo, r0.ZbLo);

@@ -53,6 +53,18 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         // 10 active uint32 words: [0..1]=zero_bank GPU addr, [2..3]=l1_base, [4..5]=l1_span, [6]=l1_word_off, [7..8]=l2_gpu_addr, [9]=radix_word_off (0 on <=1 TiB L1/L2 path).
         private const int GmemHdrWord = (1 << GmemMapLog2) * GmemMapEntryWords;
         private const int UnifiedHdrWordCount = 10;
+        private const int GmemHdrReadLog = 10;   // dmsh_abi.h DMSH_GMEM_HDR_RLOG: the placeholder for the read log's function constant (EmitUnifiedLookup)
+
+        // The words a lookup keeps of the entry it logged last (ResourceManager.AddRawLastRangeMemory)
+        public const int RawLastWords = 8;
+        private const int RawLastStartLow = 0;
+        private const int RawLastStartHigh = 1;
+        private const int RawLastSpan = 2;
+        private const int RawLastDeltaLow = 3;
+        private const int RawLastDeltaHigh = 4;
+        private const int RawLastEndLow = 5;
+        private const int RawLastEndHigh = 6;
+        private const int RawLastIndex = 7;
 
         private static Operand LoadMapWord(EmitterContext context, int mapBinding, Operand wordIndex)
         {
@@ -227,7 +239,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         // Fast path (hdr.RadixOff == 0, warp-uniform for all <=1 TiB tables): 1 L1 load + 1 16-byte-aligned 128-bit vector leaf load directly into SSA locals (zero gmem_vec).
         // Wide-VA fallback (hdr.RadixOff != 0): walks the 4-level (9+9+9+9) radix directory via dmsh_raw_find so all 48-bit addresses (0..256 TiB) stay sound.
         private static (Operand Ok, Operand HostLo, Operand HostHi, Operand MapIdx, Operand ZbLo, Operand ZbHi, Operand HiLo, Operand HiHi, Operand DeltaLo, Operand DeltaHi)
-            EmitUnifiedLookup(GtsContext gtsContext, EmitterContext context, int mapBinding, UnifiedHdr hdr, Operand addrLo, Operand addrHi, int accessBytes)
+            EmitUnifiedLookup(GtsContext gtsContext, ResourceManager resourceManager, EmitterContext context, int mapBinding, UnifiedHdr hdr, Operand addrLo, Operand addrHi, int accessBytes)
         {
             Operand okInt = Local();
             Operand deltaLo = Local();
@@ -235,6 +247,39 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             Operand hiLo = Local();
             Operand hiHi = Local();
             Operand mapIdx = Local();
+
+            // nxnative: the read log (shader_raw_read_log), behind the entry this lookup chose last in this invocation (private words, ResourceManager.AddRawLastRangeMemory):
+            // an address that entry holds is answered from them, without the table and without the log, whose bit was set when the entry was stored. All of it is behind `asked`:
+            // the header word read here is a placeholder that dmsh_rewrite.py gmem_rlog replaces with the function constant dm_gmem_rlog (false unless DM_NVN_GMEM_MODE=learned),
+            // so a pipeline without the log has neither the private words nor the atomic (a fragment shader with a store is not free for Metal, and it cannot merge lookups over one)
+            int readLog = gtsContext.ReadLogBinding();
+            int range = -1;
+            Operand asked = null;
+            Operand lblHeld = null;
+
+            if (readLog >= 0)
+            {
+                asked = context.ICompareNotEqual(LoadMapWord(context, mapBinding, Const(GmemHdrWord + GmemHdrReadLog)), Const(0));
+                range = resourceManager.AddRawLastRangeMemory();
+                lblHeld = Label();
+
+                Operand Last(int word) => context.Load(StorageKind.LocalMemory, range, Const(word));
+
+                // A span of 0 (nothing stored yet) holds no address, and no entry crosses a 4 GiB line (nvn_mtl.m gmem_emit)
+                Operand span = Last(RawLastSpan);
+                Operand offset = context.ISubtract(addrLo, Last(RawLastStartLow));
+                Operand holds = context.BitwiseAnd(context.ICompareEqual(addrHi, Last(RawLastStartHigh)), context.ICompareLessUnsigned(offset, span));
+                holds = context.BitwiseAnd(holds, context.ICompareGreaterOrEqualUnsigned(context.ISubtract(span, offset), Const(Math.Max(accessBytes, 1))));
+                Operand held = context.BitwiseAnd(asked, holds);
+
+                context.Copy(okInt, Const(1));
+                context.Copy(deltaLo, Last(RawLastDeltaLow));
+                context.Copy(deltaHi, Last(RawLastDeltaHigh));
+                context.Copy(hiLo, Last(RawLastEndLow));
+                context.Copy(hiHi, Last(RawLastEndHigh));
+                context.Copy(mapIdx, Last(RawLastIndex));
+                context.BranchIfTrue(lblHeld, held);
+            }
 
             Operand lblWideVa = Label();
             Operand lblMerge = Label();
@@ -306,22 +351,30 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
 
             context.MarkLabel(lblMerge);
-            Operand ok = context.ICompareNotEqual(okInt, Const(0));
 
-            // nxnative: the read log. A miss leaves mapIdx 0 or a neighbour's index, so only a hit sets a bit
-            int readLog = gtsContext.ReadLogBinding();
-
+            // nxnative: the read log, for an entry the table named (a miss leaves mapIdx 0 or a neighbour's index, so only a hit sets a bit), which the next lookup then holds
             if (readLog >= 0)
             {
-                // Only when the host asks (the header's word 10, DMSH_GMEM_HDR_RLOG: DM_NVN_GMEM_MODE=learned): the log's word read at every lookup cost Ocarina of Time's GPU 1.4 to
-                // 1.9 ms a frame (M2 Pro), and only that mode reads the log
-                Operand asked = context.ICompareNotEqual(LoadMapWord(context, mapBinding, Const(GmemHdrWord + 10)), Const(0));
                 Operand lblNoLog = Label();
-                context.BranchIfFalse(lblNoLog, context.BitwiseAnd(ok, asked));
+                context.BranchIfFalse(lblNoLog, context.BitwiseAnd(context.ICompareNotEqual(okInt, Const(0)), asked));
                 EmitRawReadLog(context, readLog, mapIdx);
+
+                Operand entry = context.IMultiply(mapIdx, Const(GmemMapEntryWords));
+                void Keep(int word, Operand value) => context.Store(StorageKind.LocalMemory, range, Const(word), value);
+
+                Keep(RawLastStartLow, LoadMapWord(context, mapBinding, entry));
+                Keep(RawLastStartHigh, LoadMapWord(context, mapBinding, context.IAdd(entry, Const(1))));
+                Keep(RawLastSpan, LoadMapWord(context, mapBinding, context.IAdd(entry, Const(7))));
+                Keep(RawLastDeltaLow, deltaLo);
+                Keep(RawLastDeltaHigh, deltaHi);
+                Keep(RawLastEndLow, hiLo);
+                Keep(RawLastEndHigh, hiHi);
+                Keep(RawLastIndex, mapIdx);
                 context.MarkLabel(lblNoLog);
+                context.MarkLabel(lblHeld);
             }
 
+            Operand ok = context.ICompareNotEqual(okInt, Const(0));
             var (hostLo, hostHi) = EmitAdd64(context, addrLo, addrHi, deltaLo, deltaHi);
             return (ok, hostLo, hostHi, mapIdx, hdr.ZbLo, hdr.ZbHi, hiLo, hiHi, deltaLo, deltaHi);
         }
@@ -800,7 +853,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             UnifiedHdr hdr = UnifiedHdrFromArgs(2);
 
             int[] baseMem = resourceManager.GetRawBaseMemory();
-            var r = EmitUnifiedLookup(gtsContext, context, mapBinding, hdr, baseLo, baseHi, 1);
+            var r = EmitUnifiedLookup(gtsContext, resourceManager, context, mapBinding, hdr, baseLo, baseHi, 1);
             // Load true poolLo from gmem_map[r.MapIdx * 8 + {0, 1}] once in the preheader so [poolLo, poolHi) covers
             // the entire pool (including negative offsets / interior pointers) at zero in-loop cost.
             Operand entryOff = context.IMultiply(r.MapIdx, Const(GmemMapEntryWords));

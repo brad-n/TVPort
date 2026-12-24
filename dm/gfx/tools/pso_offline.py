@@ -84,9 +84,16 @@ def rop_f16_for(platform):
     return '1' if platform == 'ios' else None
 
 
+def gmem_learned_mode():
+    """DM_NVN_GMEM_MODE when the archive is built for a player who runs with it in learned mode (nvn_mtl.m gmem_learned: the raw read log compiled in, dm_gmem_rlog true), else None.
+    Set it in the build's environment; an archive built without it has the pipelines without the log, and learned mode compiles those that read raw memory on the device"""
+    v = os.environ.get('DM_NVN_GMEM_MODE')
+    return v if v in ('learned', 'learned!') else None
+
+
 def host_constants(platform='ios', osmin=None):
     return {'dm_border_off': (abi.BORDER_FC, True), 'dm_bz_fc': (abi.BLEND_ZERO_FC, abi.BLEND_FC_DYNAMIC), 'dm_rop_fc': (abi.BLEND_ROUND_FC, abi.BLEND_FC_DYNAMIC),
-            'dm_pool_mark_off': (abi.POOL_MARK_FC, False), 'dm_sparse_off': (abi.SPARSE_OFF_FC, True), 'dm_sb_fits': (abi.SB_FITS_FC, True), 'dm_gmem_wide': (abi.GMEM_WIDE_FC, False), 'dm_mwa3_fc': (abi.MWA_FC, mwa_on(platform, osmin))}
+            'dm_pool_mark_off': (abi.POOL_MARK_FC, False), 'dm_sparse_off': (abi.SPARSE_OFF_FC, True), 'dm_sb_fits': (abi.SB_FITS_FC, True), 'dm_gmem_wide': (abi.GMEM_WIDE_FC, False), 'dm_gmem_rlog': (abi.GMEM_RLOG_FC, gmem_learned_mode() is not None), 'dm_mwa3_fc': (abi.MWA_FC, mwa_on(platform, osmin))}
 
 
 HOST_CONSTANTS = host_constants()
@@ -1323,6 +1330,7 @@ def prewarm_export(host, lib_dir, shader_map, rows, work, zero, mwa=True, rop_f1
     env.update(DM_PSO_PREBUILD='export', DM_PSO_ARCHIVE='off', DM_PSO_PREBUILD_OUT=str(staging), DM_PSO_BUNDLE='off', DM_PSO_MANIFEST=str(pw / 'rows.tsv'),
                DM_MSL_DIR=str(Path(str(lib_dir)).parent), DM_NVN_SHMAP=str(tables / 'shader_map.tsv'), DM_NVN_METALWA='1' if mwa else '0')
     if zero: env['DM_PSO_PREBUILD_DEPTH'] = 'zero'
+    if gmem_learned_mode(): env['DM_NVN_GMEM_MODE'] = gmem_learned_mode()   # the pipelines the player's mode builds (host_constants dm_gmem_rlog)
     if rop_f16 is not None: env['DM_NVN_ROP_F16'] = rop_f16   # the target's 16-bit float rounding, not this Mac's probe (rop_f16_for)
     log = pw / 'host.log'
     try:

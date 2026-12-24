@@ -14,6 +14,7 @@ takes the native form. The emulation must never come back silently: check_msl
 fails the shader when SPIRV-Cross writes the pointer form anyway.
 """
 import re
+import dmsh_rewrite
 
 _EMULATED = re.compile(r'\bspvImage2DAtomicCoord\b|device\s+atomic_u?int\s*\*\s*\w+_atomic\b')
 
@@ -79,4 +80,4 @@ def check_msl(source):
     """Fail closed on SPIRV-Cross's pointer emulation of image atomics; return the source with 64-bit image atomics made native (wide_atomics)"""
     if 'tomic' in source and _EMULATED.search(source):   # (both alternatives hold the word; the pattern alone tries every character of the source)
         raise ValueError('image atomics emulated through a raw pointer; they must be native texture atomics (MSL 3.1)')
-    return wide_atomics(source)
+    return dmsh_rewrite.gmem_rlog(wide_atomics(source))

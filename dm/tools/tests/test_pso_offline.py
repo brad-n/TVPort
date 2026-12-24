@@ -94,6 +94,8 @@ class Functions(unittest.TestCase):
             self.assertEqual(po.HOST_CONSTANTS['dm_pool_mark_off'], (218, False))   # dmsh_abi.h DMSH_POOL_MARK_FC: false in the pair archive so hybrid stand-ins keep pool read marks
             self.assertEqual(po.HOST_CONSTANTS['dm_sparse_off'], (219, True))   # dmsh_abi.h DMSH_SPARSE_OFF_FC: true in the pair/compute archive to match the common non-sparse fast path (nvn_mtl.m pre_fn, warm_task)
             self.assertEqual(po.HOST_CONSTANTS['dm_sb_fits'], (223, True))   # dmsh_abi.h DMSH_SB_FITS_FC: true in the pair/compute archive for eligible c[0] storage shaders (nvn_mtl.m pre_fn, warm_task)
+            self.assertEqual(po.host_constants()['dm_gmem_rlog'], (238, False))   # dmsh_abi.h DMSH_GMEM_RLOG_FC: the raw read log, on only in an archive built for DM_NVN_GMEM_MODE=learned
+            with mock.patch.dict(os.environ, {'DM_NVN_GMEM_MODE': 'learned'}): self.assertEqual(po.host_constants()['dm_gmem_rlog'], (238, True))
             self.assertEqual(po.HOST_CONSTANTS['dm_mwa3_fc'], (220, False))   # dmsh_abi.h DMSH_MWA_FC: off by default (issue #3405; DM_NVN_METALWA=1 opts in)
             self.assertEqual(po.host_constants('macos', '27.0')['dm_mwa3_fc'], (220, False))
             self.assertEqual(po.host_constants('macos', '26.0')['dm_mwa3_fc'], (220, False))

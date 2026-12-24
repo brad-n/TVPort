@@ -176,7 +176,7 @@
 // [6]=l1_word_off, [7..8]=l2_gpu_addr (16 B-aligned), [9]=radix_word_off (0 on normal <=1 TiB L1/L2 path, else L0 root word offset of the 4-level 512-way radix fallback covering 0..256 TiB), [10..11]=reserved
 #define DMSH_GMEM_HDR_WORD 131072
 #define DMSH_GMEM_HDR_WORDS 12
-#define DMSH_GMEM_HDR_RLOG 10     // header word: not 0 = raw lookups set their entry's read log bit (nvn_mtl.m: DM_NVN_GMEM_MODE=learned)
+#define DMSH_GMEM_HDR_RLOG 10     // header word, never written: the translator reads it where a raw lookup asks whether to log, and dmsh_rewrite.py gmem_rlog replaces that read with DMSH_GMEM_RLOG_FC
 // Where such a store or atomic lands is known only when the GPU runs it, so each one also sets the bit of its table entry in a write log, reserved under the same slot at offset 1
 // (Ryujinx GlobalToStorage.GmemLogCbOffset): a bitmap of the entries of the table bound beside it, bit i in 32-bit word i / 32. The host learns the pools from it
 #define DMSH_KIND_GMEM_LOG "gmem_log"    // that write log: the host gives each draw or dispatch its own, cleared (nvn_mtl.m gml_take)
@@ -267,6 +267,9 @@
 // false (default, and when undefined) dead-strips the 4-level radix tree at Metal pipeline compile time so all normal <= 1 TiB games compile only the compact 2-level L1/L2 lookup;
 // true enables the 4-level radix fallback when nvn_gmem_plan sets plan.need_radix = 1 (nvn_mtl.m FN_OFF_GMEM_WIDE, g_gmem_need_radix).
 #define DMSH_GMEM_WIDE_FC 236
+// The raw read log's function constant (bool dm_gmem_rlog, dmsh_rewrite.py gmem_rlog): true (nvn_mtl.m: DM_NVN_GMEM_MODE=learned) compiles in the log of the pool table entries a shader
+// reads and the last-entry words in front of the lookup; false or undefined compiles both out
+#define DMSH_GMEM_RLOG_FC 238
 // Compute shared memory past Metal's limit (dm/gfx/tools/dmsh_rewrite.py tg_spill): a kernel whose threadgroup arrays exceed DMSH_TG_MAX bytes takes them from a device buffer at this compute
 // buffer index, one slice of the reflection's tg_spill bytes per workgroup, at the workgroup's index in the whole grid (nvn_mtl.m dispatch binds a slice for every workgroup of the dispatch)
 #define DMSH_TG_SLOT 30

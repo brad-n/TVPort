@@ -1112,6 +1112,24 @@ def _gmem_wide_gate(msl):
     res = ''.join(out)
     return res.replace('using namespace metal;\n', 'using namespace metal;\n' + GMEM_WIDE_FC, 1)
 
+# The raw read log (GlobalToStorage.EmitUnifiedLookup, a profile's shader_raw_read_log): the translator asks word DMSH_GMEM_HDR_RLOG of the pool table's header whether to log; the word
+# becomes the function constant dm_gmem_rlog, so a pipeline without the log (false or undefined) has no log, no last-entry words and no store. Applied to every translated shader
+# (dmsh_atomic.check_msl); a read of the word left in any other form fails the shader, since it would leave the log off in learned mode with nothing said
+GMEM_RLOG_FC = (
+    f'constant bool dm_gmem_rlog [[function_constant({abi.GMEM_RLOG_FC})]];\n'
+    'constant bool dm_gmem_rlog_live = is_function_constant_defined(dm_gmem_rlog) && dm_gmem_rlog;\n'
+)
+_RLOG_WORD = abi.GMEM_HDR_WORD + abi.GMEM_HDR_RLOG
+_RLOG_READ = re.compile(rf'(?:\(\*[\w.]+\)|(?<![\w.>])[A-Za-z_]\w*(?:(?:\.|->)\w+)*)(?:\.|->)_m0\[{_RLOG_WORD}u?\]')
+_RLOG_LEFT = re.compile(rf'\[\s*{_RLOG_WORD}u?\s*\]')
+
+def gmem_rlog(msl):
+    if str(_RLOG_WORD) not in msl: return msl
+    msl, n = _RLOG_READ.subn('(dm_gmem_rlog_live ? 0x3f800000u : 0u)', msl)   # not 0 as the placeholder; 1.0's bits, since the translator carries words in floats
+    if _RLOG_LEFT.search(msl): raise ValueError('raw read log: a read of the placeholder word in a form gmem_rlog does not know')
+    if n and GMEM_RLOG_FC not in msl: msl = msl.replace('using namespace metal;\n', 'using namespace metal;\n' + GMEM_RLOG_FC, 1)
+    return msl
+
 def raw_noinline(msl, stage='cs'):
     if 'dmsh_raw_find' not in msl: return msl
     msl = RAW_FIND.sub(lambda m: '\nstatic inline __attribute__((always_inline))\n' + m.group(1), msl)

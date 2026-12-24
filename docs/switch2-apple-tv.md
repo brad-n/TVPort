@@ -71,6 +71,8 @@ DM_NVN_CUT_DISPATCH=1
 DM_SHOW_FPS=1
 ```
 
+`DM_NVN_GMEM_MODE=learned` compiles the raw memory read log into the pipelines that read raw memory. A pipeline archive built without the variable does not hold those, so they compile on the Apple TV; set `DM_NVN_GMEM_MODE=learned` in the environment of the build to put them in the archive.
+
 What the picture switches do:
 
 | Switch | What changes | Why |

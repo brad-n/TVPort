@@ -22,7 +22,7 @@ costs about 2.7 us however few triangles it has; Donkey Kong Bananza's depth pre
 of them a frame (nvn_geometry.inc, geo_mesh_run).
 """
 import re
-import dmsh_geometry, dmsh_pull
+import dmsh_geometry, dmsh_pull, dmsh_rewrite
 
 PRIMS = 32   # triangles a threadgroup takes, fewer when their vertices exceed the mesh output limit (prims_for); the entry names any other count (dm_mesh_p16)
 MESH_BYTES = 32768   # Metal's limit on a mesh threadgroup's output: vertices and primitives
@@ -148,6 +148,10 @@ def compose(vs_src, gs_src, reads):
            'struct dm_mesh_draw { device const uchar* ib; uint itype; uint first; uint count; int base_vertex; uint base_instance; };',
            'struct dm_mesh_prim { bool culled [[primitive_culled]]; };',
            f'struct dm_mesh_rec {{ constant uchar* slot[{RUN_SLOTS}]; dm_mesh_draw d; uint group_end; uint n; }};']
+    # One declaration of the raw read log's function constant for both namespaces (dmsh_rewrite.gmem_rlog)
+    if any(dmsh_rewrite.GMEM_RLOG_FC in part for part in out):
+        out = [part.replace(dmsh_rewrite.GMEM_RLOG_FC, '') for part in out]
+        out.insert(out.index('using namespace metal;') + 1, dmsh_rewrite.GMEM_RLOG_FC.rstrip('\n'))
     if res is None: raise ValueError('mesh: no vertex entries')
     # The run twin takes each resource of the vertex entries from the draw's record (constant references only: a run entry is left out otherwise)
     run_res = [m for m in (re.fullmatch(r'constant (.+?)& (\w+) \[\[buffer\((\d+)\)\]\]', p) for p in res) if m and int(m[3]) < RUN_SLOTS]
