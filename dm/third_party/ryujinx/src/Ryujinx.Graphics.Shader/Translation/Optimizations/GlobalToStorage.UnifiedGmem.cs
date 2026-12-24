@@ -313,12 +313,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             if (readLog >= 0)
             {
-                // The entry logged last is kept in a private word: a shader reads structure after structure from one pool, and reading the log's word at every lookup cost Ocarina of Time's GPU
-                // 1.4 to 1.9 ms a frame (M2 Pro). Entry 0 is empty, so the word's zero start names no entry
-                int last = gtsContext.ReadLogLast();
                 Operand lblNoLog = Label();
-                context.BranchIfFalse(lblNoLog, context.BitwiseAnd(ok, context.ICompareNotEqual(mapIdx, context.Load(StorageKind.LocalMemory, last, Const(0)))));
-                context.Store(StorageKind.LocalMemory, last, Const(0), mapIdx);
+                context.BranchIfFalse(lblNoLog, ok);
                 EmitRawReadLog(context, readLog, mapIdx);
                 context.MarkLabel(lblNoLog);
             }

@@ -116,7 +116,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             public int RawBaseFunction = -1;
             public int RawBaseFastFunction = -1;
             public int RawInvBaseFunction = -1;
-            public Func<int> ReadLogLast;      // the private word holding the entry the invocation logged last
             public Func<int> ReadLogBinding;   // nxnative (shader_raw_read_log): the read log's binding, asked for only when a raw lookup is emitted; -1 when the profile does not set it
             public readonly Dictionary<(StorageKind, int, bool), int> RawOffFunctions = [];
             public readonly Dictionary<Operation, RawCoalesceMember> RawCoalesced = [];
@@ -351,9 +350,6 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             {
                 EntryBlock = blocks.Length > 0 ? blocks[0] : null,
             };
-
-            int readLogLast = -1;
-            gtsContext.ReadLogLast = () => readLogLast >= 0 ? readLogLast : readLogLast = resourceManager.AddRawReadLogLastMemory();
 
             gtsContext.ReadLogBinding = () => gpuAccessor.QueryHostRawReadLog() &&
                 resourceManager.TryGetStorageBufferBinding(GmemMapCbSlot, GmemLogCbOffset, write: true, out int readLogBinding) ? readLogBinding : -1;
