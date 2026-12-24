@@ -12,6 +12,15 @@ What changes in this fork, release by release, in plain terms. The full descript
 
 Nothing yet: everything that was here is in build 2013.
 
+## On `tvport`, not released yet (2026-12-24)
+
+On `tvport` since build 2013, built for the Apple TV but **not yet run on one**.
+
+- **Upstream nxnative is merged up to 5daf248f** (2,720 commits, in two merges).
+- **An Apple TV app carries at most 4,000 of a game's known pipelines**, plus everything your own Apple TV recorded. Upstream's lists now hold every player's pipelines (Ocarina of Time: 89,632, up from 3,179), too many to build for the TV. A pipeline that is left out is built when a scene first needs it. Ocarina of Time's app is 4.4 GB, against 7.0 GB with the whole list.
+- **Apple TV apps do not send the pipelines they record to upstream.** Upstream's packaged apps do by default, and the menu that turns it off is not on the Apple TV. Set `DM_PREWARM_UPLOAD_URL` for the build to turn it on.
+- **The memory-saving mode's log (`DM_NVN_GMEM_MODE=learned`)** is compiled in only when that mode is on, and TVPort builds the pipeline archive to match.
+
 ## 1.3.0 build 2013 (2026-11-16)
 
 **Settings presets** ([Presets](docs/settings.md#presets); [SwitchTV 0.3.0](https://github.com/brad-n/SwitchTV/releases/tag/v0.3.0))
