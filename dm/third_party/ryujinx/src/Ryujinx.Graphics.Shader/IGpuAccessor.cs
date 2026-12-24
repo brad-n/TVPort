@@ -289,15 +289,6 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
-        /// nxnative: queries whether a raw global memory lookup keeps its last entry's start, span and delta in private words, so a hit reads no pool table word (a profile's shader_raw_regs, GlobalToStorage.EmitRawLastHolds).
-        /// </summary>
-        /// <returns>True for the private words, false to read the table on every lookup</returns>
-        bool QueryHostRawRangeRegisters()
-        {
-            return false;
-        }
-
-        /// <summary>
         /// nxnative: queries whether every render scale the support buffer holds is 1.0, so gl_FragCoord.xy, texel fetches and size queries need no rescale (a profile's shader_no_rescale).
         /// </summary>
         /// <returns>True to leave the rescale out, false for Ryujinx's resolution scaling code</returns>

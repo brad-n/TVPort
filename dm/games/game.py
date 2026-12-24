@@ -327,7 +327,7 @@ def header_one(g):
     if sbe not in ('0', '1'): sys.exit(f'{g.id}: shader_border_emu must be 0 or 1: {sbe}')
     ssg = g.get('shader_select_guards', '1')   # bounded uniform reads at computed offsets as selects (dmsh_fetch.select_guards, upstream 918e9f34); 0 keeps the branches
     if ssg not in ('0', '1'): sys.exit(f'{g.id}: shader_select_guards must be 0 or 1: {ssg}')
-    for k in ('shader_fragw_fold', 'shader_ftz_cmp', 'shader_unord_cmp', 'shader_raw_loop', 'shader_raw_regs', 'shader_wide_device', 'shader_no_rescale'):   # translator options (dmsh_build.py XLATE_KEYS): build-only keys, no host define; defaults in dmsh_build.py XLATE_DEFAULT (all 1 but shader_raw_loop)
+    for k in ('shader_fragw_fold', 'shader_ftz_cmp', 'shader_unord_cmp', 'shader_raw_loop', 'shader_wide_device', 'shader_no_rescale'):   # translator options (dmsh_build.py XLATE_KEYS): build-only keys, no host define; defaults in dmsh_build.py XLATE_DEFAULT (all 1 but shader_raw_loop)
         if g.get(k, '1') not in ('0', '1'): sys.exit(f'{g.id}: {k} must be 0 or 1: {g.get(k)}')
     if g.get('draw_barriers', ''): print(f"{g.id}: draw_barriers is ignored: draw passes are ordered by the game's own barriers for every game (DM_NVN_BARRIER=full turns it off)", file=sys.stderr)
     om = g.get('op_mode', 'console')   # the operation mode reported at start (hle_oe.c dm_opmode; DM_OPMODE overrides): console = docked, handheld = touch screen in use (Super Mario Galaxy's pointer)
