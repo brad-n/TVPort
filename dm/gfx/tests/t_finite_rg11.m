@@ -9,7 +9,7 @@
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
-enum { FC = 236 };
+enum { FC = 237 };
 
 static const char *VS = "struct V { float4 p [[position]]; };\n"
     "vertex V vs(uint i [[vertex_id]]) { float2 q[3] = {float2(-1, -1), float2(3, -1), float2(-1, 3)}; V o; o.p = float4(q[i], 0, 1); return o; }\n";
